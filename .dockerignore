@@ -1,0 +1,38 @@
+# Version control & environment secrets
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+# Python virtual environments, caches & local SQLite databases
+backend/.venv
+.venv
+venv
+backend/data
+backend/uploads/*
+!backend/uploads/.gitkeep
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+*.db
+*.sqlite*
+*.db-wal
+*.db-shm
+
+# Frontend dependencies & build artifacts
+frontend/node_modules
+frontend/dist
+node_modules
+dist
+
+# Docs, logs & test outputs
+docs
+*.log
+logs
+playwright-report
+test-results
+.DS_Store
+Thumbs.db

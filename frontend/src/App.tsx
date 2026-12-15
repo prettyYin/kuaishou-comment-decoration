@@ -1,0 +1,140 @@
+import React from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { ConfirmProvider } from "@/components/ConfirmDialog";
+import { Layout } from "@/components/Layout";
+import { RequirePermission } from "@/components/PermissionGate";
+import { ToastProvider } from "@/components/Toast";
+import { AuthProvider, useAuth } from "@/lib/auth";
+import { PERMS, SYSTEM_ANY_READ_PERMS } from "@/lib/permissions";
+import { ThemeProvider } from "@/lib/theme";
+import { AdminUsersRolesPage } from "@/pages/AdminUsersRolesPage";
+import { AuditLogsPage } from "@/pages/AuditLogsPage";
+import { BrandsSpuPage } from "@/pages/BrandsSpuPage";
+import { CommentLibraryPage } from "@/pages/CommentLibraryPage";
+import { CreatorVisibilityPage } from "@/pages/CreatorVisibilityPage";
+import { DashboardPage } from "@/pages/DashboardPage";
+import { FeishuGroupsPage } from "@/pages/FeishuGroupsPage";
+import { LiveMonitorPage } from "@/pages/LiveMonitorPage";
+import { LoginPage } from "@/pages/LoginPage";
+import { MaterialsLedgerPage } from "@/pages/MaterialsLedgerPage";
+import { SystemSettingsPage } from "@/pages/SystemSettingsPage";
+
+function RequireAuth({ children }: { children: React.ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-primary)] flex items-center justify-center text-sm text-[var(--text-muted)]">
+        正在加载红脉工坊...
+      </div>
+    );
+  }
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+}
+
+export function App() {
+  return (
+    <ThemeProvider>
+      <ToastProvider>
+        <ConfirmProvider>
+          <AuthProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route
+                path="/"
+                element={
+                  <RequireAuth>
+                    <Layout />
+                  </RequireAuth>
+                }
+              >
+                <Route index element={<DashboardPage />} />
+                <Route
+                  path="live"
+                  element={
+                    <RequirePermission perm={PERMS.LIVE_READ}>
+                      <LiveMonitorPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="feishu"
+                  element={
+                    <RequirePermission perm={PERMS.FEISHU_READ}>
+                      <FeishuGroupsPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="materials"
+                  element={
+                    <RequirePermission
+                      perm={[PERMS.MATERIAL_READ, PERMS.ORDER_READ, PERMS.AUTOMATION_READ]}
+                    >
+                      <MaterialsLedgerPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="comments"
+                  element={
+                    <RequirePermission perm={PERMS.COMMENT_READ}>
+                      <CommentLibraryPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="visibility"
+                  element={
+                    <RequirePermission perm={PERMS.VISIBILITY_READ}>
+                      <CreatorVisibilityPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="admin/brands"
+                  element={
+                    <RequirePermission perm={PERMS.BRAND_READ}>
+                      <BrandsSpuPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="admin/users"
+                  element={
+                    <RequirePermission perm={PERMS.RBAC_READ}>
+                      <AdminUsersRolesPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="admin/audit"
+                  element={
+                    <RequirePermission perm={PERMS.AUDIT_READ}>
+                      <AuditLogsPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route
+                  path="admin/settings"
+                  element={
+                    <RequirePermission perm={SYSTEM_ANY_READ_PERMS}>
+                      <SystemSettingsPage />
+                    </RequirePermission>
+                  }
+                />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Route>
+            </Routes>
+          </BrowserRouter>
+        </AuthProvider>
+        </ConfirmProvider>
+      </ToastProvider>
+    </ThemeProvider>
+  );
+}
+
+export default App;

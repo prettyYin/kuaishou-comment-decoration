@@ -1,0 +1,65 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+deploy/clash/*.yaml
+deploy/clash/*.yml
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+backend/data/
+data/
+
+# Python & Virtual Environments
+backend/.venv/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Uploads (keep .gitkeep)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Frontend Node & Build
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Logs & Runtime
+*.log
+logs/
+playwright-report/
+test-results/
+
+# Deployment Archives, Backups & Keys
+deploy_update.tar.gz
+*.tar.gz
+*.zip
+*.bak
+*.pem
+*.key
+*.pfx
+
+# IDE & OS Temp Files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*.tmp
+.vscode/
+.idea/
