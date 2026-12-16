@@ -242,15 +242,17 @@ export function DateRangePicker({
                   }
                 }}
                 onClick={() => handleDayClick(dStr)}
-                className={`h-8 w-full flex items-center justify-center text-xs transition-colors ${
+                className={`h-8 w-full flex items-center justify-center text-xs transition-all ${
                   !inMonth
-                    ? "text-[var(--text-muted)]/30 cursor-default"
+                    ? "text-[var(--text-muted)]/20 cursor-default"
                     : isFuture || outOfSpan
-                    ? "text-[var(--text-muted)]/30 cursor-not-allowed"
+                    ? "text-[var(--text-muted)]/25 opacity-40 cursor-not-allowed"
                     : isEndpoint
-                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] font-semibold rounded-lg cursor-pointer"
+                    ? "bg-[var(--accent-1)] text-[var(--text-on-accent)] font-bold rounded-lg ring-2 ring-[var(--accent-1)]/50 ring-offset-1 ring-offset-[var(--modal-bg)] shadow-sm cursor-pointer"
                     : isInRange
-                    ? "bg-[var(--accent-1)]/15 text-[var(--text-main)] cursor-pointer"
+                    ? "bg-[var(--accent-1)]/20 text-[var(--text-main)] font-medium cursor-pointer"
+                    : draftStart && !draftEnd
+                    ? "bg-[var(--accent-1)]/[0.08] border border-[var(--accent-1)]/25 text-[var(--text-main)] rounded-lg cursor-pointer hover:bg-[var(--accent-1)]/25 hover:border-[var(--accent-1)]/60"
                     : isToday
                     ? "border border-[var(--accent-1)] text-[var(--accent-1)] font-semibold rounded-lg cursor-pointer hover:bg-[var(--surface-hover)]"
                     : "text-[var(--text-main)] rounded-lg cursor-pointer hover:bg-[var(--surface-hover)]"
@@ -288,7 +290,9 @@ export function DateRangePicker({
             setOpen((v) => !v);
           }
         }}
-        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl theme-input text-sm cursor-pointer select-none ${
+        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl theme-input text-sm cursor-pointer select-none transition-all ${
+          open ? "border-[var(--accent-1)] ring-2 ring-[var(--accent-1)]/20" : ""
+        } ${
           placeholder ? "w-full min-w-0" : "min-w-[250px]"
         }`}
       >
@@ -393,6 +397,14 @@ export function DateRangePicker({
             </div>
 
             {/* Two side-by-side months */}
+            {draftStart && !draftEnd && (
+              <div className="mb-2.5 px-2.5 py-1.5 rounded-lg bg-[var(--accent-1)]/10 border border-[var(--accent-1)]/25 text-[11px] text-[var(--text-main)] flex items-center justify-between gap-2">
+                <span>
+                  已选开始日期 <strong className="font-mono text-[var(--accent-1)]">{draftStart}</strong>，请点击高亮范围内的结束日期
+                </span>
+                {hasMaxDays && <span className="text-[var(--text-muted)] shrink-0">跨度限 {maxDays} 天</span>}
+              </div>
+            )}
             <div className="flex flex-col sm:flex-row gap-5">
               {renderMonth(leftMonth)}
               <div className="hidden sm:block w-px bg-[var(--border-subtle)]" />
@@ -404,13 +416,15 @@ export function DateRangePicker({
               <div className="flex items-center gap-1.5 flex-wrap">
                 {(
                   [
-                    { key: "today", label: "今天" },
-                    { key: "yesterday", label: "昨天" },
-                    { key: "7d", label: "最近7天" },
-                    { key: "30d", label: "最近1个月" },
-                    { key: "90d", label: "最近3个月" },
+                    { key: "today", label: "今天", span: 0 },
+                    { key: "yesterday", label: "昨天", span: 0 },
+                    { key: "7d", label: "最近7天", span: 6 },
+                    { key: "30d", label: "最近1个月", span: 29 },
+                    { key: "90d", label: "最近3个月", span: 89 },
                   ] as const
-                ).map((item) => (
+                )
+                  .filter((item) => !hasMaxDays || item.span <= (maxDays as number))
+                  .map((item) => (
                   <button
                     key={item.key}
                     type="button"

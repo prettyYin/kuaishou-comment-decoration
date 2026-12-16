@@ -37,6 +37,8 @@ class MaterialOut(BaseModel):
     renamed_at: Optional[datetime] = None
     visibility_status: str
     visibility_updated_at: Optional[datetime] = None
+    metrics_snapshot: Optional[dict[str, Any]] = None
+    metrics_updated_at: Optional[datetime] = None
     creator_account_id: Optional[int] = None
     created_by: Optional[int] = None
     brand_id: Optional[int] = None
@@ -449,6 +451,7 @@ class PackagingOrderOut(BaseModel):
     created_by: Optional[int] = None
     brand_id: Optional[int] = None
     auto_rule_id: Optional[int] = None
+    auto_rule_name: Optional[str] = None
     auto_reply_enabled: bool = True
     reply_task: Optional[CommentReplyTaskOut] = None
     photo_name: Optional[str] = None

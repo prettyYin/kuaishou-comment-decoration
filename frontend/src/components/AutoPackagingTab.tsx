@@ -3,16 +3,20 @@ import {
   AlertTriangle,
   Bot,
   Calendar,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Edit3,
   History,
+  Loader2,
   Play,
   Plus,
-  RefreshCw,
-  ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { useConfirm } from "@/components/ConfirmDialog";
+import { DateRangePicker } from "@/components/DateRangePicker";
 import { GlassCard } from "@/components/GlassCard";
 import { Modal } from "@/components/Modal";
 import { PermissionGate } from "@/components/PermissionGate";
@@ -23,12 +27,15 @@ import { formatBalance, formatDateTime, getPackagingKindLabel } from "@/lib/form
 import { PERMS } from "@/lib/permissions";
 import type {
   AutoPackagingDryRunResponse,
-  FeishuGroup,
   AutoPackagingRule,
   AutoPackagingRuleUpsertPayload,
   AutoPackagingRun,
   BrandTreeItem,
   CommentGroup,
+  MaterialMetricsSnapshot,
+  MetricDateMode,
+  MetricFilters,
+  MetricSortBy,
   OAuthAccountOption,
   PackagingModeOrderPayload,
   YunyekaAccountInfo,
@@ -43,6 +50,7 @@ interface AutoPackagingTabProps {
   yunyekaInfo: YunyekaAccountInfo | null;
   onRefreshPackagingDeps: () => Promise<void>;
   onOrdersCreated?: () => Promise<void>;
+  refreshSignal?: number;
 }
 
 type EditableNumber = number | "";
@@ -50,6 +58,161 @@ type EditableNumber = number | "";
 interface RuleModeConfigState {
   orderNum: EditableNumber;
   allocations: Record<number, EditableNumber>;
+}
+
+type MetricKey = keyof MetricFilters;
+
+interface MetricRangeInputState {
+  min: string;
+  max: string;
+}
+
+const ALL_METRIC_KEYS: MetricKey[] = [
+  "cost_total",
+  "gmv",
+  "roi",
+  "order_count",
+  "impressions",
+  "clicks",
+  "ctr",
+  "cvr",
+  "cpm",
+  "play_3s_rate",
+  "play_5s_rate",
+  "play_end_rate",
+];
+
+const METRIC_DATE_MODE_OPTIONS: Array<{ value: MetricDateMode; label: string }> = [
+  { value: "today", label: "今日指标" },
+  { value: "yesterday", label: "昨日指标" },
+  { value: "recent_3d", label: "近 3 天指标" },
+  { value: "recent_7d", label: "近 7 天指标" },
+  { value: "recent_30d", label: "近 30 天指标" },
+  { value: "follow_rule_date", label: "跟随素材创建日期" },
+];
+
+const METRIC_SORT_OPTIONS: Array<{ value: MetricSortBy; label: string }> = [
+  { value: "cost_desc", label: "消耗从高到低（默认）" },
+  { value: "gmv_desc", label: "GMV 从高到低" },
+  { value: "roi_desc", label: "ROI 从高到低" },
+  { value: "create_time_desc", label: "最新创建优先" },
+];
+
+const ADVANCED_METRIC_DEFS: Array<{
+  key: MetricKey;
+  label: string;
+  unit: string;
+  step: string;
+  minPlaceholder: string;
+  maxPlaceholder: string;
+}> = [
+  { key: "gmv", label: "成交 GMV", unit: "¥", step: "0.01", minPlaceholder: "最小 GMV", maxPlaceholder: "最大 GMV" },
+  { key: "roi", label: "成交 ROI", unit: "", step: "0.01", minPlaceholder: "最小 ROI", maxPlaceholder: "最大 ROI" },
+  { key: "order_count", label: "成交订单数", unit: "单", step: "1", minPlaceholder: "最少订单", maxPlaceholder: "最多订单" },
+  { key: "impressions", label: "曝光量", unit: "", step: "1", minPlaceholder: "最小曝光", maxPlaceholder: "最大曝光" },
+  { key: "clicks", label: "点击量", unit: "", step: "1", minPlaceholder: "最小点击", maxPlaceholder: "最大点击" },
+  { key: "ctr", label: "点击率 CTR", unit: "%", step: "0.01", minPlaceholder: "最小 %", maxPlaceholder: "最大 %" },
+  { key: "cvr", label: "转化率 CVR", unit: "%", step: "0.01", minPlaceholder: "最小 %", maxPlaceholder: "最大 %" },
+  { key: "cpm", label: "千次曝光成本 CPM", unit: "¥", step: "0.01", minPlaceholder: "最小 ¥", maxPlaceholder: "最大 ¥" },
+  { key: "play_3s_rate", label: "3s 完播率", unit: "%", step: "0.1", minPlaceholder: "最小 %", maxPlaceholder: "最大 %" },
+  { key: "play_5s_rate", label: "5s 完播率", unit: "%", step: "0.1", minPlaceholder: "最小 %", maxPlaceholder: "最大 %" },
+  { key: "play_end_rate", label: "完播率", unit: "%", step: "0.1", minPlaceholder: "最小 %", maxPlaceholder: "最大 %" },
+];
+
+const METRIC_LABEL_MAP: Record<MetricKey, { label: string; unit: string }> = {
+  cost_total: { label: "消耗", unit: "¥" },
+  gmv: { label: "GMV", unit: "¥" },
+  roi: { label: "ROI", unit: "" },
+  order_count: { label: "订单", unit: "单" },
+  impressions: { label: "曝光", unit: "" },
+  clicks: { label: "点击", unit: "" },
+  ctr: { label: "CTR", unit: "%" },
+  cvr: { label: "CVR", unit: "%" },
+  cpm: { label: "CPM", unit: "¥" },
+  play_3s_rate: { label: "3s完播率", unit: "%" },
+  play_5s_rate: { label: "5s完播率", unit: "%" },
+  play_end_rate: { label: "完播率", unit: "%" },
+};
+
+function createEmptyMetricInputs(): Record<MetricKey, MetricRangeInputState> {
+  return {
+    cost_total: { min: "", max: "" },
+    gmv: { min: "", max: "" },
+    roi: { min: "", max: "" },
+    order_count: { min: "", max: "" },
+    impressions: { min: "", max: "" },
+    clicks: { min: "", max: "" },
+    ctr: { min: "", max: "" },
+    cvr: { min: "", max: "" },
+    cpm: { min: "", max: "" },
+    play_3s_rate: { min: "", max: "" },
+    play_5s_rate: { min: "", max: "" },
+    play_end_rate: { min: "", max: "" },
+  };
+}
+
+function metricInputsFromRule(filters?: MetricFilters | null): Record<MetricKey, MetricRangeInputState> {
+  const base = createEmptyMetricInputs();
+  if (!filters) return base;
+  for (const key of ALL_METRIC_KEYS) {
+    const f = filters[key];
+    if (!f) continue;
+    base[key] = {
+      min: f.min !== undefined && f.min !== null ? String(f.min) : "",
+      max: f.max !== undefined && f.max !== null ? String(f.max) : "",
+    };
+  }
+  return base;
+}
+
+function formatMetricRangeBadge(key: MetricKey, range?: { min?: number | null; max?: number | null }): string | null {
+  if (!range) return null;
+  const hasMin = range.min !== undefined && range.min !== null;
+  const hasMax = range.max !== undefined && range.max !== null;
+  if (!hasMin && !hasMax) return null;
+  const meta = METRIC_LABEL_MAP[key];
+  const prefix = meta.unit === "¥" ? "¥" : "";
+  const suffix = meta.unit && meta.unit !== "¥" ? meta.unit : "";
+  if (hasMin && hasMax) {
+    return `${meta.label} ${prefix}${range.min}${suffix}~${prefix}${range.max}${suffix}`;
+  }
+  if (hasMin) {
+    return `${meta.label} ≥ ${prefix}${range.min}${suffix}`;
+  }
+  return `${meta.label} ≤ ${prefix}${range.max}${suffix}`;
+}
+
+function getMetricDateModeLabel(mode?: string): string {
+  return METRIC_DATE_MODE_OPTIONS.find((o) => o.value === mode)?.label || "近 7 天指标";
+}
+
+function getMetricSortLabel(sortBy?: string): string {
+  return METRIC_SORT_OPTIONS.find((o) => o.value === sortBy)?.label || "消耗从高到低";
+}
+
+function getRunStatusBadgeMeta(run: AutoPackagingRun): {
+  variant: "emerald" | "amber" | "rose" | "slate";
+  label: string;
+} {
+  if (run.trigger_type === "dry_run") {
+    const hasErr =
+      run.status !== "success" || Boolean(run.error_message && run.error_message.trim());
+    return { variant: hasErr ? "rose" : "emerald", label: "试运行" };
+  }
+  switch (run.status) {
+    case "success":
+      return { variant: "emerald", label: "执行成功" };
+    case "partial":
+      return { variant: "amber", label: "部分成功" };
+    case "running":
+      return { variant: "amber", label: "排队下单中" };
+    case "paused_balance":
+      return { variant: "rose", label: "余额不足暂停（待恢复续单）" };
+    case "failed":
+      return { variant: "rose", label: "执行失败" };
+    default:
+      return { variant: "slate", label: run.status };
+  }
 }
 
 function parseEditableInt(raw: string): EditableNumber {
@@ -70,6 +233,26 @@ function parseKeywordsInput(raw: string): string[] {
   );
 }
 
+function validateModeOrderCount(
+  goods: YunyekaGoodsMapping | undefined,
+  count: EditableNumber
+): string | null {
+  if (!goods) return "请选择嗨创商品";
+  if (typeof count !== "number" || !Number.isFinite(count) || count < 1) {
+    return "数量必须大于 0";
+  }
+  if (count < goods.goods_min_num) {
+    return `当前数量 ${count} 低于该商品最低下单要求（${goods.goods_min_num}）`;
+  }
+  if (count > goods.goods_max_num) {
+    return `当前数量 ${count} 超过该商品最高下单限制（${goods.goods_max_num}）`;
+  }
+  if (goods.goods_beishu && goods.goods_beishu > 1 && count % goods.goods_beishu !== 0) {
+    return `当前数量 ${count} 需为 ${goods.goods_beishu} 的倍数`;
+  }
+  return null;
+}
+
 export function AutoPackagingTab({
   brandTree,
   oauthAccounts,
@@ -78,12 +261,12 @@ export function AutoPackagingTab({
   yunyekaInfo,
   onRefreshPackagingDeps,
   onOrdersCreated,
+  refreshSignal,
 }: AutoPackagingTabProps) {
   const { showToast } = useToast();
   const confirm = useConfirm();
 
   const [rules, setRules] = useState<AutoPackagingRule[]>([]);
-  const [feishuGroups, setFeishuGroups] = useState<FeishuGroup[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modal states
@@ -94,6 +277,7 @@ export function AutoPackagingTab({
   // Rule form fields
   const [name, setName] = useState("");
   const [brandId, setBrandId] = useState<string>("");
+  const [spuId, setSpuId] = useState<string>("");
   const [selectedAccountIds, setSelectedAccountIds] = useState<number[]>([]);
   const [includeText, setIncludeText] = useState("");
   const [excludeText, setExcludeText] = useState("");
@@ -101,22 +285,30 @@ export function AutoPackagingTab({
   const [recentDays, setRecentDays] = useState<EditableNumber>(7);
   const [fixedStartDate, setFixedStartDate] = useState("");
   const [fixedEndDate, setFixedEndDate] = useState("");
+  const [metricDateMode, setMetricDateMode] = useState<MetricDateMode>("recent_7d");
+  const [metricSortBy, setMetricSortBy] = useState<MetricSortBy>("cost_desc");
+  const [metricInputs, setMetricInputs] = useState<Record<MetricKey, MetricRangeInputState>>(
+    createEmptyMetricInputs
+  );
+  const [advancedMetricsOpen, setAdvancedMetricsOpen] = useState(false);
   const [selectedModeKeys, setSelectedModeKeys] = useState<string[]>([]);
   const [modeConfigs, setModeConfigs] = useState<Record<string, RuleModeConfigState>>({});
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(true);
   const [intervalMinutes, setIntervalMinutes] = useState<EditableNumber>(30);
-  const [maxPerRun, setMaxPerRun] = useState<EditableNumber>(10);
-  const [maxPerDay, setMaxPerDay] = useState<EditableNumber>(50);
-  const [minBalanceGuard, setMinBalanceGuard] = useState<EditableNumber>(50);
-  const [feishuGroupIds, setFeishuGroupIds] = useState<number[]>([]);
 
   // Busy & inspection modals
   const [busyRuleId, setBusyRuleId] = useState<number | null>(null);
+  const [busyAction, setBusyAction] = useState<{
+    ruleId: number;
+    ruleName: string;
+    kind: "dry_run" | "run_now";
+  } | null>(null);
   const [dryRunResult, setDryRunResult] = useState<AutoPackagingDryRunResponse | null>(null);
   const [dryRunRuleRef, setDryRunRuleRef] = useState<AutoPackagingRule | null>(null);
   const [runsModalRule, setRunsModalRule] = useState<AutoPackagingRule | null>(null);
   const [runsList, setRunsList] = useState<AutoPackagingRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
 
   const loadRules = useCallback(async () => {
     setLoading(true);
@@ -135,11 +327,13 @@ export function AutoPackagingTab({
 
   useEffect(() => {
     void loadRules();
-    api
-      .get<FeishuGroup[] | { items: FeishuGroup[] }>("/api/v1/feishu/groups")
-      .then((res) => setFeishuGroups(unwrapList(res).items || []))
-      .catch(() => setFeishuGroups([]));
   }, [loadRules]);
+
+  useEffect(() => {
+    if (refreshSignal && refreshSignal > 0) {
+      void loadRules();
+    }
+  }, [refreshSignal, loadRules]);
 
   const accountsForSelectedBrand = useMemo(() => {
     if (!brandId) return oauthAccounts;
@@ -147,12 +341,72 @@ export function AutoPackagingTab({
     return oauthAccounts.filter((a) => a.brand_id == null || a.brand_id === bid);
   }, [oauthAccounts, brandId]);
 
-  const crudeGroupsForBrand = useMemo(() => {
+  const spusForSelectedBrand = useMemo(() => {
+    if (!brandId) return [];
+    const bid = Number(brandId);
+    return brandTree.find((b) => b.id === bid)?.spus || [];
+  }, [brandTree, brandId]);
+
+  const compatibleCrudeGroups = useMemo(() => {
     const bid = brandId ? Number(brandId) : null;
-    return groups.filter(
-      (g) => g.package_type === "crude" && (bid === null || g.brand_id == null || g.brand_id === bid)
+    const sid = spuId ? Number(spuId) : null;
+    const byType = groups.filter((g) => g.package_type === "crude");
+    if (bid == null || sid == null) {
+      return [];
+    }
+    const filtered = byType.filter(
+      (g) =>
+        (g.brand_id === bid && g.spu_id === sid) ||
+        (g.brand_id === bid && g.spu_id == null) ||
+        (g.brand_id == null && g.spu_id == null)
     );
-  }, [groups, brandId]);
+    const items = filtered.map((g) => {
+      const priority =
+        g.brand_id === bid && g.spu_id === sid
+          ? 1
+          : g.brand_id === bid && g.spu_id == null
+          ? 2
+          : 3;
+      return { group: g, priority };
+    });
+    items.sort((a, b) => a.priority - b.priority || a.group.id - b.group.id);
+    return items;
+  }, [groups, brandId, spuId]);
+
+  const pruneIncompatibleAllocations = useCallback(
+    (nextBrandId: string, nextSpuId: string) => {
+      const bid = nextBrandId ? Number(nextBrandId) : null;
+      const sid = nextSpuId ? Number(nextSpuId) : null;
+      const validIds = new Set<number>();
+      if (bid != null && sid != null) {
+        for (const g of groups) {
+          if (g.package_type !== "crude") continue;
+          if (
+            (g.brand_id === bid && g.spu_id === sid) ||
+            (g.brand_id === bid && g.spu_id == null) ||
+            (g.brand_id == null && g.spu_id == null)
+          ) {
+            validIds.add(g.id);
+          }
+        }
+      }
+      setModeConfigs((prev) => {
+        const next: Record<string, RuleModeConfigState> = {};
+        for (const [key, cfg] of Object.entries(prev)) {
+          const nextAlloc: Record<number, EditableNumber> = {};
+          for (const [gidStr, cnt] of Object.entries(cfg.allocations)) {
+            const gid = Number(gidStr);
+            if (validIds.has(gid)) {
+              nextAlloc[gid] = cnt;
+            }
+          }
+          next[key] = { ...cfg, allocations: nextAlloc };
+        }
+        return next;
+      });
+    },
+    [groups]
+  );
 
   const selectableMappings = useMemo(
     () => goodsMappings.filter((gm) => gm.packaging_kind !== "image_comment"),
@@ -163,6 +417,7 @@ export function AutoPackagingTab({
     setEditingRule(null);
     const defaultBrand = brandTree[0]?.id ? String(brandTree[0].id) : "";
     setBrandId(defaultBrand);
+    setSpuId("");
     setName("");
     setSelectedAccountIds([]);
     setIncludeText("");
@@ -171,14 +426,14 @@ export function AutoPackagingTab({
     setRecentDays(7);
     setFixedStartDate("");
     setFixedEndDate("");
+    setMetricDateMode("recent_7d");
+    setMetricSortBy("cost_desc");
+    setMetricInputs(createEmptyMetricInputs());
+    setAdvancedMetricsOpen(false);
     setSelectedModeKeys([]);
     setModeConfigs({});
     setAutoReplyEnabled(true);
     setIntervalMinutes(30);
-    setMaxPerRun(10);
-    setMaxPerDay(50);
-    setMinBalanceGuard(50);
-    setFeishuGroupIds([]);
     setEditorOpen(true);
     void onRefreshPackagingDeps();
   };
@@ -187,6 +442,7 @@ export function AutoPackagingTab({
     setEditingRule(rule);
     setName(rule.name);
     setBrandId(rule.brand_id != null ? String(rule.brand_id) : "");
+    setSpuId(rule.spu_id != null ? String(rule.spu_id) : "");
     setSelectedAccountIds(rule.oauth_account_ids || []);
     setIncludeText((rule.include_keywords || []).join(", "));
     setExcludeText((rule.exclude_keywords || []).join(", "));
@@ -194,6 +450,10 @@ export function AutoPackagingTab({
     setRecentDays(rule.recent_days || 7);
     setFixedStartDate(rule.fixed_start_date || "");
     setFixedEndDate(rule.fixed_end_date || "");
+    setMetricDateMode((rule.metric_date_mode as MetricDateMode) || "recent_7d");
+    setMetricSortBy((rule.metric_sort_by as MetricSortBy) || "cost_desc");
+    setMetricInputs(metricInputsFromRule(rule.metric_filters));
+    setAdvancedMetricsOpen(false);
     const nextKeys: string[] = [];
     const nextCfgs: Record<string, RuleModeConfigState> = {};
     for (const m of rule.modes_config || []) {
@@ -212,19 +472,39 @@ export function AutoPackagingTab({
     setSelectedModeKeys(nextKeys);
     setModeConfigs(nextCfgs);
     setAutoReplyEnabled(rule.auto_reply_enabled);
-    setIntervalMinutes(rule.interval_minutes || 30);
-    setMaxPerRun(rule.max_materials_per_run || 10);
-    setMaxPerDay(rule.max_materials_per_day || 50);
-    setMinBalanceGuard(Number(rule.min_balance_guard ?? 50));
-    setFeishuGroupIds(
-      rule.feishu_group_ids && rule.feishu_group_ids.length > 0
-        ? rule.feishu_group_ids
-        : rule.feishu_group_id
-          ? [rule.feishu_group_id]
-          : []
-    );
+    setIntervalMinutes(Math.max(30, rule.interval_minutes || 30));
     setEditorOpen(true);
     void onRefreshPackagingDeps();
+  };
+
+  const activeAdvancedFilterCount = useMemo(() => {
+    let count = 0;
+    for (const def of ADVANCED_METRIC_DEFS) {
+      const inp = metricInputs[def.key];
+      if (inp && (inp.min.trim() !== "" || inp.max.trim() !== "")) {
+        count += 1;
+      }
+    }
+    if (metricSortBy !== "cost_desc") count += 1;
+    return count;
+  }, [metricInputs, metricSortBy]);
+
+  const updateMetricInput = (key: MetricKey, bound: "min" | "max", val: string) => {
+    setMetricInputs((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], [bound]: val },
+    }));
+  };
+
+  const clearAdvancedMetrics = () => {
+    setMetricInputs((prev) => {
+      const next = { ...prev };
+      for (const def of ADVANCED_METRIC_DEFS) {
+        next[def.key] = { min: "", max: "" };
+      }
+      return next;
+    });
+    setMetricSortBy("cost_desc");
   };
 
   const toggleModeKey = (key: string, gm: YunyekaGoodsMapping) => {
@@ -247,7 +527,12 @@ export function AutoPackagingTab({
       if (gid in nextAlloc) {
         delete nextAlloc[gid];
       } else {
-        nextAlloc[gid] = Math.max(1, gm.goods_min_num || 1);
+        const isFirst = Object.keys(nextAlloc).length === 0;
+        const maxCap = Math.min(200, gm.goods_max_num || 200);
+        const defaultCount = isFirst
+          ? Math.min(maxCap, Math.max(1, gm.goods_min_num || 1))
+          : Math.min(maxCap, Math.max(1, gm.goods_beishu || 1));
+        nextAlloc[gid] = defaultCount;
       }
       return { ...prev, [key]: { ...cur, allocations: nextAlloc } };
     });
@@ -261,6 +546,10 @@ export function AutoPackagingTab({
     }
     if (!brandId) {
       showToast("请选择所属品牌", "warning");
+      return;
+    }
+    if (!spuId) {
+      showToast("请先选择归属商品", "warning");
       return;
     }
     if (selectedAccountIds.length === 0) {
@@ -290,48 +579,105 @@ export function AutoPackagingTab({
         const allocList = rawEntries
           .map(([gid, cnt]) => ({ group_id: Number(gid), count: Number(cnt) }))
           .filter((a) => a.count > 0);
+        const totalAlloc = allocList.reduce((s, a) => s + a.count, 0);
+        if (totalAlloc > 200) {
+          showToast(`「${gm.display_name}」单次抽评总条数不能超过 200 条`, "warning");
+          return;
+        }
+        const qtyErr = validateModeOrderCount(gm, totalAlloc);
+        if (qtyErr) {
+          showToast(`「${gm.display_name}」${qtyErr}`, "warning");
+          return;
+        }
         modesPayload.push({
           yunyeka_goods_id: gm.goods_id,
           packaging_kind: gm.packaging_kind,
           group_allocations: allocList,
         });
       } else {
-        if (typeof cfg.orderNum !== "number" || !Number.isFinite(cfg.orderNum) || cfg.orderNum < 1) {
-          showToast(`「${gm.display_name}」请输入有效的下单数量`, "warning");
+        const qtyErr = validateModeOrderCount(gm, cfg.orderNum);
+        if (qtyErr) {
+          showToast(`「${gm.display_name}」${qtyErr}`, "warning");
           return;
         }
         modesPayload.push({
           yunyeka_goods_id: gm.goods_id,
           packaging_kind: gm.packaging_kind,
-          order_num: cfg.orderNum,
+          order_num: Number(cfg.orderNum),
         });
       }
     }
 
-    if (dateMode === "recent_days" && (typeof recentDays !== "number" || recentDays < 1 || recentDays > 90)) {
-      showToast("最近天数需在 1~90 之间", "warning");
+    if (
+      dateMode === "recent_days" &&
+      (typeof recentDays !== "number" || recentDays < 1 || recentDays > 30)
+    ) {
+      showToast("最近天数需在 1~30 之间", "warning");
       return;
     }
-    if (typeof intervalMinutes !== "number" || intervalMinutes < 5 || intervalMinutes > 1440) {
-      showToast("扫描间隔需在 5~1440 分钟之间", "warning");
+    if (dateMode === "fixed_range") {
+      if (!fixedStartDate || !fixedEndDate) {
+        showToast("固定日期模式请填写起止日期", "warning");
+        return;
+      }
+      const sd = new Date(`${fixedStartDate}T00:00:00`);
+      const ed = new Date(`${fixedEndDate}T00:00:00`);
+      if (Number.isNaN(sd.getTime()) || Number.isNaN(ed.getTime())) {
+        showToast("日期格式无效", "warning");
+        return;
+      }
+      if (sd > ed) {
+        showToast("开始日期不能晚于结束日期", "warning");
+        return;
+      }
+      const diffDays = Math.round((ed.getTime() - sd.getTime()) / 86400000);
+      if (diffDays > 31) {
+        showToast("固定起止日期范围跨度不能超过 31 天", "warning");
+        return;
+      }
+    }
+    if (typeof intervalMinutes !== "number" || intervalMinutes < 30 || intervalMinutes > 1440) {
+      showToast("扫描间隔需在 30~1440 分钟之间", "warning");
       return;
     }
-    if (typeof maxPerRun !== "number" || maxPerRun < 1 || maxPerRun > 100) {
-      showToast("单轮上限需在 1~100 条之间", "warning");
-      return;
-    }
-    if (typeof maxPerDay !== "number" || maxPerDay < 1 || maxPerDay > 500) {
-      showToast("每日上限需在 1~500 条之间", "warning");
-      return;
-    }
-    if (typeof minBalanceGuard !== "number" || minBalanceGuard < 0) {
-      showToast("单规则最低余额保护不能小于 0", "warning");
-      return;
+
+    const parsedMetricFilters: MetricFilters = {};
+    for (const key of ALL_METRIC_KEYS) {
+      const rawRange = metricInputs[key];
+      const minStr = rawRange.min.trim();
+      const maxStr = rawRange.max.trim();
+      let minVal: number | null = null;
+      let maxVal: number | null = null;
+      if (minStr !== "") {
+        minVal = Number(minStr);
+        if (!Number.isFinite(minVal) || minVal < 0) {
+          showToast(`「${METRIC_LABEL_MAP[key].label}」最小值必须为大于等于 0 的数字`, "warning");
+          return;
+        }
+      }
+      if (maxStr !== "") {
+        maxVal = Number(maxStr);
+        if (!Number.isFinite(maxVal) || maxVal < 0) {
+          showToast(`「${METRIC_LABEL_MAP[key].label}」最大值必须为大于等于 0 的数字`, "warning");
+          return;
+        }
+      }
+      if (minVal !== null && maxVal !== null && minVal > maxVal) {
+        showToast(`「${METRIC_LABEL_MAP[key].label}」最小值不能大于最大值`, "warning");
+        return;
+      }
+      if (minVal !== null || maxVal !== null) {
+        parsedMetricFilters[key] = {
+          ...(minVal !== null ? { min: minVal } : {}),
+          ...(maxVal !== null ? { max: maxVal } : {}),
+        };
+      }
     }
 
     const payload: AutoPackagingRuleUpsertPayload = {
       name: name.trim(),
       brand_id: Number(brandId),
+      spu_id: Number(spuId),
       oauth_account_ids: selectedAccountIds,
       include_keywords: parseKeywordsInput(includeText),
       exclude_keywords: parseKeywordsInput(excludeText),
@@ -339,14 +685,12 @@ export function AutoPackagingTab({
       recent_days: typeof recentDays === "number" ? recentDays : 7,
       fixed_start_date: dateMode === "fixed_range" ? fixedStartDate : null,
       fixed_end_date: dateMode === "fixed_range" ? fixedEndDate : null,
+      metric_date_mode: metricDateMode,
+      metric_filters: parsedMetricFilters,
+      metric_sort_by: metricSortBy,
       modes_config: modesPayload,
       auto_reply_enabled: autoReplyEnabled,
       interval_minutes: intervalMinutes,
-      max_materials_per_run: maxPerRun,
-      max_materials_per_day: maxPerDay,
-      min_balance_guard: minBalanceGuard,
-      feishu_group_id: feishuGroupIds[0] ?? null,
-      feishu_group_ids: feishuGroupIds,
     };
 
     setSavingRule(true);
@@ -372,7 +716,7 @@ export function AutoPackagingTab({
     if (nextEnabled) {
       const ok = await confirm({
         title: `确认开启自动化规则「${rule.name}」？`,
-        message: `开启后系统将每 ${rule.interval_minutes} 分钟自动扫描金牛视频库并对命中素材真实扣费下单（单轮最多 ${rule.max_materials_per_run} 条，每日最多 ${rule.max_materials_per_day} 条）。`,
+        message: `开启后将每 ${rule.interval_minutes} 分钟自动扫描磁力金牛视频库，并对命中素材自动排队下单，请确认开启`,
         confirmText: "确认开启",
       });
       if (!ok) return;
@@ -391,6 +735,7 @@ export function AutoPackagingTab({
 
   const handleDryRun = async (rule: AutoPackagingRule) => {
     setBusyRuleId(rule.id);
+    setBusyAction({ ruleId: rule.id, ruleName: rule.name, kind: "dry_run" });
     try {
       const res = await api.post<AutoPackagingDryRunResponse>(
         `/api/v1/automation/rules/${rule.id}/dry-run`
@@ -401,17 +746,19 @@ export function AutoPackagingTab({
       showToast(err instanceof Error ? err.message : "试运行预览失败", "error");
     } finally {
       setBusyRuleId(null);
+      setBusyAction(null);
     }
   };
 
   const handleRunNow = async (rule: AutoPackagingRule) => {
     const ok = await confirm({
       title: `立即执行规则「${rule.name}」？`,
-      message: `将立即扫描金牛视频库并对命中素材真实下单（最多 ${rule.max_materials_per_run} 条），确定继续？`,
+      message: "立即扫描磁力金牛视频库并将命中素材加入下单队列，请确认执行",
       confirmText: "立即执行",
     });
     if (!ok) return;
     setBusyRuleId(rule.id);
+    setBusyAction({ ruleId: rule.id, ruleName: rule.name, kind: "run_now" });
     try {
       const run = await api.post<AutoPackagingRun>(
         `/api/v1/automation/rules/${rule.id}/run-now`
@@ -426,11 +773,13 @@ export function AutoPackagingTab({
       showToast(err instanceof Error ? err.message : "立即执行失败", "error");
     } finally {
       setBusyRuleId(null);
+      setBusyAction(null);
     }
   };
 
   const handleOpenRuns = async (rule: AutoPackagingRule) => {
     setRunsModalRule(rule);
+    setExpandedRunId(null);
     setRunsLoading(true);
     try {
       const res = await api.get<{ items: AutoPackagingRun[] }>(
@@ -478,19 +827,12 @@ export function AutoPackagingTab({
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void loadRules()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl theme-btn-secondary text-xs cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            刷新
-          </button>
           <PermissionGate perm={PERMS.AUTOMATION_CREATE}>
             <button
               type="button"
+              disabled={Boolean(busyAction)}
               onClick={() => void openCreateModal()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl theme-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
               新建自动化规则
@@ -511,9 +853,33 @@ export function AutoPackagingTab({
           </div>
         </GlassCard>
       ) : (
-        <div className="grid grid-cols-1 gap-3">
+        <div className="relative">
+          {busyAction && (
+            <div className="absolute inset-0 z-20 rounded-2xl bg-[var(--backdrop-bg)]/55 backdrop-blur-[2px] flex items-center justify-center p-4">
+              <div className="px-5 py-3.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--modal-bg)] shadow-xl flex items-center gap-3 max-w-md">
+                <Loader2 className="w-5 h-5 text-[var(--accent-1)] animate-spin shrink-0" />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-[var(--text-main)]">
+                    {busyAction.kind === "dry_run"
+                      ? `正在试运行预览 · ${busyAction.ruleName}`
+                      : `正在立即执行 · ${busyAction.ruleName}`}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {busyAction.kind === "dry_run"
+                      ? "正在扫描磁力金牛视频库与投放报表，请稍候..."
+                      : "正在扫描磁力金牛视频库并写入下单队列，请稍候..."}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+          <div
+            className={`grid grid-cols-1 gap-3 transition-opacity ${
+              busyAction ? "pointer-events-none select-none opacity-60" : ""
+            }`}
+          >
           {rules.map((rule) => {
-            const isBusy = busyRuleId === rule.id;
+            const isBusy = busyRuleId === rule.id || Boolean(busyAction);
             const accNames = rule.oauth_account_ids
               .map((aid) => oauthAccounts.find((a) => a.id === aid)?.account_name || `账户#${aid}`)
               .join("、");
@@ -526,15 +892,34 @@ export function AutoPackagingTab({
                         {rule.name}
                       </span>
                       {rule.enabled ? (
-                        <StatusBadge variant="emerald">运行中</StatusBadge>
+                        rule.last_run_status === "paused_balance" ? (
+                          <StatusBadge variant="amber">余额不足待续单</StatusBadge>
+                        ) : (
+                          <StatusBadge variant="emerald">运行中</StatusBadge>
+                        )
                       ) : rule.last_run_status === "paused_balance" ? (
                         <StatusBadge variant="rose">余额不足已暂停</StatusBadge>
                       ) : (
                         <StatusBadge variant="slate">已暂停</StatusBadge>
                       )}
+                      {(rule.pending_queue_count ?? 0) > 0 && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full border badge-sky font-medium">
+                          排队下单中 {rule.pending_queue_count} 笔
+                        </span>
+                      )}
+                      {(rule.paused_queue_count ?? 0) > 0 && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full border badge-rose font-medium">
+                          余额不足待续单 {rule.paused_queue_count} 笔
+                        </span>
+                      )}
                       {rule.brand_name && (
                         <span className="text-[11px] px-2 py-0.5 rounded-full border badge-violet font-medium">
                           {rule.brand_name}
+                        </span>
+                      )}
+                      {rule.spu_name && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full border badge-emerald font-medium">
+                          {rule.spu_name}
                         </span>
                       )}
                       <span className="text-[11px] px-2 py-0.5 rounded-full border badge-sky">
@@ -564,17 +949,15 @@ export function AutoPackagingTab({
                           : `近 ${rule.recent_days} 天`}
                       </span>
                       <span>每 {rule.interval_minutes} 分钟扫描</span>
-                      <span>
-                        今日已下{" "}
-                        <strong className="text-[var(--text-main)]">
-                          {rule.today_ordered_count}
-                        </strong>
-                        /{rule.max_materials_per_day} 条 · 单轮上限 {rule.max_materials_per_run} 条
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <ShieldAlert className="w-3.5 h-3.5 text-[var(--tone-amber-text)]" />
-                        余额 &lt; ¥{rule.min_balance_guard} 自动暂停
-                      </span>
+                      {ALL_METRIC_KEYS.map((mk) => {
+                        const badgeText = formatMetricRangeBadge(mk, rule.metric_filters?.[mk]);
+                        if (!badgeText) return null;
+                        return (
+                          <span key={`${rule.id}-mf-${mk}`}>
+                            {badgeText}
+                          </span>
+                        );
+                      })}
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -591,6 +974,18 @@ export function AutoPackagingTab({
                             : ""}
                         </span>
                       ))}
+                      <span className="inline-flex items-baseline gap-1 text-[11px] px-2.5 py-0.5 rounded-lg border border-[var(--badge-emerald-border)] bg-[var(--badge-emerald-bg)] text-[var(--tone-emerald-text)]">
+                        <span>今日已下</span>
+                        <strong className="text-sm font-extrabold tabular-nums leading-none">
+                          {rule.today_ordered_count}
+                        </strong>
+                        <span>条</span>
+                      </span>
+                      {rule.metric_sort_by && rule.metric_sort_by !== "cost_desc" && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] text-[var(--text-secondary)]">
+                          排序：{getMetricSortLabel(rule.metric_sort_by)}
+                        </span>
+                      )}
                       {rule.last_run_at && (
                         <span className="text-[11px] text-[var(--text-muted)] ml-1">
                           上次执行：{formatDateTime(rule.last_run_at)}
@@ -628,7 +1023,11 @@ export function AutoPackagingTab({
                         onClick={() => void handleDryRun(rule)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg theme-btn-secondary text-xs cursor-pointer disabled:opacity-50"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-[var(--accent-1)]" />
+                        {busyAction?.ruleId === rule.id && busyAction.kind === "dry_run" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-1)]" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-[var(--accent-1)]" />
+                        )}
                         试运行预览
                       </button>
                       <button
@@ -637,7 +1036,11 @@ export function AutoPackagingTab({
                         onClick={() => void handleRunNow(rule)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg theme-btn-secondary text-xs cursor-pointer disabled:opacity-50"
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        {busyAction?.ruleId === rule.id && busyAction.kind === "run_now" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
                         立即执行
                       </button>
                     </PermissionGate>
@@ -675,6 +1078,7 @@ export function AutoPackagingTab({
               </GlassCard>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -704,8 +1108,11 @@ export function AutoPackagingTab({
               <select
                 value={brandId}
                 onChange={(e) => {
-                  setBrandId(e.target.value);
+                  const nextBid = e.target.value;
+                  setBrandId(nextBid);
+                  setSpuId("");
                   setSelectedAccountIds([]);
+                  pruneIncompatibleAllocations(nextBid, "");
                 }}
                 className="w-full px-3 py-2 rounded-xl theme-select text-sm"
               >
@@ -794,261 +1201,423 @@ export function AutoPackagingTab({
             </div>
             {dateMode === "recent_days" ? (
               <div>
-                <label className="block text-xs text-[var(--text-muted)] mb-1">最近天数（1~90）</label>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">最近天数（1~30）</label>
                 <input
                   type="number"
                   min={1}
-                  max={90}
+                  max={30}
                   value={recentDays}
                   onChange={(e) => setRecentDays(parseEditableInt(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl theme-input text-sm"
                 />
               </div>
             ) : (
-              <>
-                <div>
-                  <label className="block text-xs text-[var(--text-muted)] mb-1">开始日期</label>
-                  <input
-                    type="date"
-                    value={fixedStartDate}
-                    onChange={(e) => setFixedStartDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl theme-input text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[var(--text-muted)] mb-1">结束日期</label>
-                  <input
-                    type="date"
-                    value={fixedEndDate}
-                    onChange={(e) => setFixedEndDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl theme-input text-sm"
-                  />
-                </div>
-              </>
+              <div className="sm:col-span-2">
+                <label className="block text-xs text-[var(--text-muted)] mb-1">
+                  固定起止日期（跨度限 31 天内）
+                </label>
+                <DateRangePicker
+                  startDate={fixedStartDate}
+                  endDate={fixedEndDate}
+                  maxDays={31}
+                  placeholder="点击选择开始与结束日期"
+                  onChange={(s, e) => {
+                    setFixedStartDate(s);
+                    setFixedEndDate(e);
+                  }}
+                />
+              </div>
             )}
+          </div>
+
+          {/* Exposed Cost Filter + Metric Window */}
+          <div className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">
+                  指标统计周期（标准推广+全站推广）
+                </label>
+                <select
+                  value={metricDateMode}
+                  onChange={(e) => setMetricDateMode(e.target.value as MetricDateMode)}
+                  className="w-full px-3 py-2 rounded-xl theme-select text-sm"
+                >
+                  {METRIC_DATE_MODE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">
+                  素材消耗下限 (¥，留空不限)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={metricInputs.cost_total.min}
+                  onChange={(e) => updateMetricInput("cost_total", "min", e.target.value)}
+                  placeholder="最小消耗，如 500"
+                  className="w-full px-3 py-2 rounded-xl theme-input text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--text-muted)] mb-1">
+                  素材消耗上限 (¥，留空不限)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={metricInputs.cost_total.max}
+                  onChange={(e) => updateMetricInput("cost_total", "max", e.target.value)}
+                  placeholder="最大消耗，留空不限"
+                  className="w-full px-3 py-2 rounded-xl theme-input text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Collapsible Advanced Metrics */}
+            <div className="border-t border-[var(--border-subtle)] pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedMetricsOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-main)] hover:text-[var(--accent-1)] cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-1)]" />
+                  <span>更多指标筛选与排序</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                      activeAdvancedFilterCount > 0
+                        ? "border-[var(--accent-1)]/40 bg-[var(--accent-1)]/15 text-[var(--accent-1)]"
+                        : "border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {activeAdvancedFilterCount > 0
+                      ? `已设 ${activeAdvancedFilterCount} 项`
+                      : "默认不限"}
+                  </span>
+                  {advancedMetricsOpen ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {advancedMetricsOpen && activeAdvancedFilterCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearAdvancedMetrics}
+                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--tone-rose-text)] cursor-pointer"
+                  >
+                    清空折叠指标
+                  </button>
+                )}
+              </div>
+
+              {advancedMetricsOpen && (
+                <div className="mt-3 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {ADVANCED_METRIC_DEFS.map((def) => {
+                      const inp = metricInputs[def.key];
+                      return (
+                        <div
+                          key={def.key}
+                          className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] space-y-1.5"
+                        >
+                          <div className="text-xs font-medium text-[var(--text-main)]">
+                            {def.label}
+                            {def.unit ? ` (${def.unit})` : ""}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              step={def.step}
+                              value={inp.min}
+                              onChange={(e) => updateMetricInput(def.key, "min", e.target.value)}
+                              placeholder={def.minPlaceholder}
+                              className="w-full px-2.5 py-1.5 rounded-lg theme-input text-xs"
+                            />
+                            <span className="text-xs text-[var(--text-muted)]">~</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={def.step}
+                              value={inp.max}
+                              onChange={(e) => updateMetricInput(def.key, "max", e.target.value)}
+                              placeholder={def.maxPlaceholder}
+                              className="w-full px-2.5 py-1.5 rounded-lg theme-input text-xs"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <label
+                      className="text-xs text-[var(--text-muted)] shrink-0"
+                      title="命中素材将按此顺序依次排队下单，余额快耗尽时优先保障排在前面的素材"
+                    >
+                      下单优先顺序：
+                    </label>
+                    <select
+                      value={metricSortBy}
+                      onChange={(e) => setMetricSortBy(e.target.value as MetricSortBy)}
+                      className="sm:w-64 px-3 py-1.5 rounded-xl theme-select text-xs"
+                    >
+                      {METRIC_SORT_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      命中素材按此顺序排队依次下单，每笔随机间隔 5~10 秒
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Packaging Modes */}
           <div className="space-y-2.5">
             <label className="block text-xs font-semibold text-[var(--text-muted)]">
-              配置自动包装方式与分配比例（可多选组合）*
+              包装方式与数量 *
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {selectableMappings.map((gm) => {
-                const key = `goods:${gm.goods_id}`;
-                const checked = selectedModeKeys.includes(key);
-                return (
-                  <label
-                    key={key}
-                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs cursor-pointer ${
-                      checked
-                        ? "border-[var(--accent-1)] bg-[var(--accent-1)]/5"
-                        : "border-[var(--border-subtle)] bg-[var(--surface-inset)]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleModeKey(key, gm)}
-                        className="w-4 h-4 accent-[var(--accent-1)]"
-                      />
-                      <span className="font-semibold text-[var(--text-main)] truncate">
-                        {gm.display_name || gm.goods_name}
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                      ¥{gm.goods_price} · {getPackagingKindLabel(gm.packaging_kind)}
-                    </span>
-                  </label>
-                );
-              })}
+            <div>
+              <label className="block text-xs text-[var(--text-muted)] mb-1">
+                归属商品 *
+              </label>
+              <select
+                value={spuId}
+                disabled={!brandId}
+                onChange={(e) => {
+                  const nextSid = e.target.value;
+                  setSpuId(nextSid);
+                  pruneIncompatibleAllocations(brandId, nextSid);
+                }}
+                className="w-full sm:w-72 px-3 py-2 rounded-xl theme-select text-sm disabled:opacity-50"
+              >
+                <option value="">
+                  {!brandId
+                    ? "请先选择所属品牌"
+                    : spusForSelectedBrand.length === 0
+                    ? "该品牌下暂无商品，请先在品牌管理维护"
+                    : "请选择归属商品"}
+                </option>
+                {spusForSelectedBrand.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {selectedModeKeys.map((key) => {
-              const gm = selectableMappings.find((m) => `goods:${m.goods_id}` === key);
-              if (!gm) return null;
-              const cfg = modeConfigs[key] || { orderNum: gm.goods_min_num || 1, allocations: {} };
-              return (
-                <div
-                  key={`cfg-${key}`}
-                  className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] space-y-2"
-                >
-                  <div className="text-xs font-bold text-[var(--text-main)]">
-                    {gm.display_name || gm.goods_name}
-                  </div>
-                  {gm.requires_comments ? (
-                    <div className="max-h-40 overflow-y-auto space-y-1.5">
-                      {crudeGroupsForBrand.map((g) => {
-                        const isChecked = g.id in cfg.allocations;
-                        const cnt = cfg.allocations[g.id] ?? "";
-                        return (
-                          <div
-                            key={g.id}
-                            className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[var(--surface)] text-xs"
-                          >
-                            <label className="flex items-center gap-2 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleRuleGroup(key, gm, g.id)}
-                                className="w-3.5 h-3.5 accent-[var(--accent-1)]"
-                              />
-                              <span>{g.name}</span>
-                              <span className="text-[10px] text-[var(--text-muted)]">
-                                (可用 {g.active_item_count ?? g.item_count ?? 0})
-                              </span>
-                            </label>
-                            {isChecked && (
-                              <input
-                                type="number"
-                                min={1}
-                                max={200}
-                                value={cnt}
-                                onChange={(e) =>
-                                  setModeConfigs((prev) => ({
-                                    ...prev,
-                                    [key]: {
-                                      ...cfg,
-                                      allocations: {
-                                        ...cfg.allocations,
-                                        [g.id]: parseEditableInt(e.target.value),
-                                      },
-                                    },
-                                  }))
-                                }
-                                className="w-16 px-2 py-0.5 text-center rounded theme-input text-xs"
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-[var(--text-muted)]">下单数量：</span>
-                      <input
-                        type="number"
-                        min={gm.goods_min_num || 1}
-                        max={gm.goods_max_num || 100000}
-                        value={cfg.orderNum}
-                        onChange={(e) =>
-                          setModeConfigs((prev) => ({
-                            ...prev,
-                            [key]: {
-                              ...cfg,
-                              orderNum: parseEditableInt(e.target.value),
-                            },
-                          }))
-                        }
-                        className="w-24 px-2.5 py-1 rounded-lg theme-input text-xs"
-                      />
-                      <span className="text-[var(--text-muted)]">
-                        （范围 {gm.goods_min_num}~{gm.goods_max_num}
-                        {(gm.goods_beishu || 0) > 1 ? ` · ${gm.goods_beishu}倍数` : ""}）
-                      </span>
-                    </div>
-                  )}
+            {!spuId ? (
+              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-inset)] py-5 px-4 text-center text-xs text-[var(--text-muted)]">
+                请先选择归属商品，选择后将展示可选包装方式及对应商品的评论分组
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {selectableMappings.map((gm) => {
+                    const key = `goods:${gm.goods_id}`;
+                    const checked = selectedModeKeys.includes(key);
+                    return (
+                      <label
+                        key={key}
+                        className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs cursor-pointer ${
+                          checked
+                            ? "border-[var(--accent-1)] bg-[var(--accent-1)]/5"
+                            : "border-[var(--border-subtle)] bg-[var(--surface-inset)]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleModeKey(key, gm)}
+                            className="w-4 h-4 accent-[var(--accent-1)]"
+                          />
+                          <span className="font-semibold text-[var(--text-main)] truncate">
+                            {gm.display_name || gm.goods_name}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                          ¥{gm.goods_price} · {getPackagingKindLabel(gm.packaging_kind)}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
-              );
-            })}
+
+                {selectedModeKeys.map((key) => {
+                  const gm = selectableMappings.find((m) => `goods:${m.goods_id}` === key);
+                  if (!gm) return null;
+                  const cfg = modeConfigs[key] || { orderNum: gm.goods_min_num || 1, allocations: {} };
+                  const allocEntries = Object.entries(cfg.allocations);
+                  const totalAlloc = allocEntries.reduce(
+                    (s, [, c]) => s + (typeof c === "number" ? c : 0),
+                    0
+                  );
+                  const hasEmptyAlloc = allocEntries.some(
+                    ([, c]) => typeof c !== "number" || !Number.isFinite(c) || c < 1
+                  );
+                  const modeErr = gm.requires_comments
+                    ? allocEntries.length === 0
+                      ? "请至少勾选一个评论分组并设置抽评数量"
+                      : hasEmptyAlloc
+                      ? "请为已勾选的评论分组填写大于 0 的数量"
+                      : totalAlloc > 200
+                      ? "单次抽评总条数不能超过 200 条"
+                      : validateModeOrderCount(gm, totalAlloc)
+                    : validateModeOrderCount(gm, cfg.orderNum);
+
+                  return (
+                    <div
+                      key={`cfg-${key}`}
+                      className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="text-xs font-bold text-[var(--text-main)]">
+                          {gm.display_name || gm.goods_name}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-2">
+                          <span>
+                            限制：{gm.goods_min_num}~{gm.goods_max_num} 条
+                            {(gm.goods_beishu || 0) > 1 ? ` · ${gm.goods_beishu}的倍数` : ""}
+                          </span>
+                          {gm.requires_comments && (
+                            <span>
+                              · 计划总条数：
+                              <strong className="text-[var(--text-main)] ml-0.5">{totalAlloc}</strong> 条
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {gm.requires_comments ? (
+                        compatibleCrudeGroups.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-4 text-center text-xs text-[var(--text-muted)]">
+                            暂无兼容的文评分组，请先前往「包装内容库」为该商品或品牌创建分组
+                          </div>
+                        ) : (
+                          <div className="max-h-40 overflow-y-auto space-y-1.5">
+                            {compatibleCrudeGroups.map(({ group: g, priority }) => {
+                              const isChecked = g.id in cfg.allocations;
+                              const cnt = cfg.allocations[g.id] ?? "";
+                              const commentInputMax = Math.min(200, gm.goods_max_num || 200);
+                              const scopeLabel =
+                                g.spu_name || (g.brand_id == null ? "全品牌通用" : "品牌通用");
+                              return (
+                                <div
+                                  key={g.id}
+                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[var(--surface)] text-xs"
+                                >
+                                  <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() => toggleRuleGroup(key, gm, g.id)}
+                                      className="w-3.5 h-3.5 accent-[var(--accent-1)] shrink-0"
+                                    />
+                                    <span className="truncate">{g.name}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded border badge-slate shrink-0">
+                                      {scopeLabel}
+                                    </span>
+                                    {priority === 1 && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded border badge-emerald shrink-0">
+                                        ★ 本商品
+                                      </span>
+                                    )}
+                                    <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                                      (可用 {g.active_item_count ?? g.item_count ?? 0})
+                                    </span>
+                                  </label>
+                                  {isChecked && (
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={commentInputMax}
+                                      value={cnt}
+                                      onChange={(e) =>
+                                        setModeConfigs((prev) => ({
+                                          ...prev,
+                                          [key]: {
+                                            ...cfg,
+                                            allocations: {
+                                              ...cfg.allocations,
+                                              [g.id]: parseEditableInt(e.target.value),
+                                            },
+                                          },
+                                        }))
+                                      }
+                                      className="w-16 px-2 py-0.5 text-center rounded theme-input text-xs shrink-0"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )
+                      ) : (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-[var(--text-muted)]">下单数量：</span>
+                          <input
+                            type="number"
+                            min={gm.goods_min_num || 1}
+                            max={gm.goods_max_num || 100000}
+                            value={cfg.orderNum}
+                            onChange={(e) =>
+                              setModeConfigs((prev) => ({
+                                ...prev,
+                                [key]: {
+                                  ...cfg,
+                                  orderNum: parseEditableInt(e.target.value),
+                                },
+                              }))
+                            }
+                            className="w-24 px-2.5 py-1 rounded-lg theme-input text-xs"
+                          />
+                        </div>
+                      )}
+                      {modeErr && (
+                        <div className="text-[11px] text-[var(--tone-rose-text)]">{modeErr}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
             <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">扫描间隔(分钟)</label>
+              <label className="block text-xs text-[var(--text-muted)] mb-1">
+                扫描间隔(分钟，30~1440)
+              </label>
               <input
                 type="number"
-                min={5}
+                min={30}
                 max={1440}
                 value={intervalMinutes}
                 onChange={(e) => setIntervalMinutes(parseEditableInt(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl theme-input text-sm"
               />
             </div>
-            <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">单轮上限(条)</label>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={maxPerRun}
-                onChange={(e) => setMaxPerRun(parseEditableInt(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl theme-input text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">每日上限(条)</label>
-              <input
-                type="number"
-                min={1}
-                max={500}
-                value={maxPerDay}
-                onChange={(e) => setMaxPerDay(parseEditableInt(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl theme-input text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">单规则最低余额保护(¥)</label>
-              <input
-                type="number"
-                min={0}
-                step="1"
-                value={minBalanceGuard}
-                onChange={(e) => setMinBalanceGuard(parseEditableInt(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl theme-input text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <label className="flex items-center gap-2 text-xs text-[var(--text-main)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoReplyEnabled}
-                onChange={(e) => setAutoReplyEnabled(e.target.checked)}
-                className="w-4 h-4 accent-[var(--accent-1)]"
-              />
-              评论订单完成后自动回复预设回复评论
-            </label>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-xs text-[var(--text-muted)]">
-              余额告警飞书通知组（可多选，留空则按「系统与配置」全局设置发送）
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {feishuGroups.length === 0 ? (
-                <span className="text-xs text-[var(--text-muted)]">暂无飞书通知组</span>
-              ) : (
-                feishuGroups.map((fg) => {
-                  const checked = feishuGroupIds.includes(fg.id);
-                  return (
-                    <label
-                      key={fg.id}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition ${
-                        checked
-                          ? "border-[var(--accent-1)] bg-[var(--accent-1)]/15 text-[var(--text-main)]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setFeishuGroupIds((prev) =>
-                            prev.includes(fg.id)
-                              ? prev.filter((id) => id !== fg.id)
-                              : [...prev, fg.id]
-                          )
-                        }
-                        className="accent-[var(--accent-1)]"
-                      />
-                      <span>{fg.name}</span>
-                    </label>
-                  );
-                })
-              )}
+            <div className="pt-4">
+              <label className="flex items-center gap-2 text-xs text-[var(--text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoReplyEnabled}
+                  onChange={(e) => setAutoReplyEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[var(--accent-1)]"
+                />
+                评论订单完成后自动回复预设回复评论
+              </label>
             </div>
           </div>
 
@@ -1080,7 +1649,7 @@ export function AutoPackagingTab({
         }}
         title={`试运行预览 · ${dryRunRuleRef?.name || ""}`}
         subtitle="本次仅扫描匹配，不会入库或扣费下单"
-        maxWidthClass="max-w-3xl"
+        maxWidthClass="max-w-5xl"
       >
         {dryRunResult && (
           <div className="space-y-4">
@@ -1112,36 +1681,94 @@ export function AutoPackagingTab({
               </div>
             </div>
 
-            {dryRunResult.errors.length > 0 && (
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] flex-wrap">
+              <span>
+                指标统计周期：{getMetricDateModeLabel(dryRunResult.metric_date_mode)}
+                {dryRunResult.metric_start_date && dryRunResult.metric_end_date
+                  ? `（${dryRunResult.metric_start_date} ~ ${dryRunResult.metric_end_date}）`
+                  : ""}
+              </span>
+              <span>标准推广 + 全站推广</span>
+            </div>
+
+            {dryRunResult.warnings && dryRunResult.warnings.length > 0 && (
               <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-[var(--tone-amber-text)]">
+                提示：{dryRunResult.warnings.join("；")}
+              </div>
+            )}
+
+            {dryRunResult.errors.length > 0 && (
+              <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-[var(--tone-rose-text)]">
                 {dryRunResult.errors.join("；")}
               </div>
             )}
 
-            <div className="max-h-64 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] divide-y divide-[var(--border-subtle)]">
+            <div className="max-h-72 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)]">
               {dryRunResult.items.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[var(--text-muted)]">
                   当前条件暂未命中待包装素材
                 </div>
               ) : (
-                dryRunResult.items.map((it) => (
-                  <div
-                    key={it.photo_id}
-                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="font-mono text-[var(--accent-1)] shrink-0">
-                        {it.photo_id}
-                      </span>
-                      <span className="text-[var(--text-main)] truncate">
-                        {it.photo_name || "未命名素材"}
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                      ¥{Number(dryRunResult.estimated_cost_per_material).toFixed(2)}
-                    </span>
-                  </div>
-                ))
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-[var(--modal-bg)] border-b border-[var(--border-subtle)] text-[var(--text-muted)] shadow-sm">
+                    <tr>
+                      <th className="py-2 px-3 font-semibold">素材</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">消耗</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">GMV</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">ROI</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">订单</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">曝光 / CTR</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">3s完播率</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">5s完播率</th>
+                      <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">完播率</th>
+                      <th className="py-2 px-3 font-semibold text-right whitespace-nowrap">预估费</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {dryRunResult.items.map((it) => {
+                      const ms = it.metrics;
+                      return (
+                        <tr key={it.photo_id}>
+                          <td className="py-2 px-3 max-w-[220px]">
+                            <div className="font-mono text-[var(--accent-1)] truncate">
+                              {it.photo_id}
+                            </div>
+                            <div className="text-[var(--text-main)] truncate">
+                              {it.photo_name || "未命名素材"}
+                            </div>
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap font-semibold text-[var(--text-main)]">
+                            ¥{Number(ms?.cost_total ?? 0).toFixed(2)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-main)]">
+                            ¥{Number(ms?.gmv ?? 0).toFixed(2)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-main)]">
+                            {Number(ms?.roi ?? 0).toFixed(2)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-secondary)]">
+                            {ms?.order_count ?? 0}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-muted)]">
+                            {ms?.impressions ?? 0} / {Number(ms?.ctr ?? 0).toFixed(2)}%
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-secondary)]">
+                            {Number(ms?.play_3s_rate ?? 0).toFixed(2)}%
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-secondary)]">
+                            {Number(ms?.play_5s_rate ?? 0).toFixed(2)}%
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap text-[var(--text-secondary)]">
+                            {Number(ms?.play_end_rate ?? 0).toFixed(2)}%
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap text-[var(--text-muted)]">
+                            ¥{Number(dryRunResult.estimated_cost_per_material).toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>
@@ -1161,38 +1788,204 @@ export function AutoPackagingTab({
           <div className="py-10 text-center text-xs text-[var(--text-muted)]">暂无执行记录</div>
         ) : (
           <div className="max-h-[65vh] overflow-y-auto space-y-2.5 pr-1">
-            {runsList.map((r) => (
-              <div
-                key={r.id}
-                className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] text-xs space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[var(--text-muted)]">#{r.id}</span>
-                    <StatusBadge
-                      variant={
-                        r.status === "success"
-                          ? "emerald"
-                          : r.status === "partial"
-                          ? "amber"
-                          : "rose"
-                      }
-                    >
-                      {r.trigger_type === "dry_run" ? "试运行" : r.status}
-                    </StatusBadge>
-                    <span className="text-[var(--text-muted)]">
-                      {formatDateTime(r.started_at)}
-                    </span>
+            {runsList.map((r) => {
+              const isExpanded = expandedRunId === r.id;
+              const details = Array.isArray(r.details) ? r.details : [];
+              return (
+                <div
+                  key={r.id}
+                  className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[var(--text-muted)]">#{r.id}</span>
+                      {(() => {
+                        const meta = getRunStatusBadgeMeta(r);
+                        return <StatusBadge variant={meta.variant}>{meta.label}</StatusBadge>;
+                      })()}
+                      <span className="text-[var(--text-muted)]">
+                        {formatDateTime(r.started_at)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[var(--text-secondary)]">
+                        扫描 {r.scanned_count} · 命中 {r.matched_count} · 下单 {r.ordered_material_count} 素材（{r.created_order_count} 单 / 失败 {r.failed_order_count}）
+                      </span>
+                      {details.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedRunId(isExpanded ? null : r.id)}
+                          className="text-[11px] text-[var(--accent-1)] hover:underline cursor-pointer"
+                        >
+                          {isExpanded ? "收起明细" : `明细 (${details.length})`}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-[var(--text-secondary)]">
-                    扫描 {r.scanned_count} · 命中 {r.matched_count} · 下单 {r.ordered_material_count} 素材（{r.created_order_count} 单 / 失败 {r.failed_order_count}）
-                  </span>
+                  {r.error_message && (
+                    <div className="text-[var(--tone-rose-text)]">{r.error_message}</div>
+                  )}
+                  {isExpanded && details.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] space-y-1.5 max-h-72 overflow-y-auto">
+                      {details.map((d, idx) => {
+                        const ms = (d.metrics || null) as MaterialMetricsSnapshot | null;
+                        const orders = Array.isArray(d.orders)
+                          ? (d.orders as Array<{
+                              queue_id?: number;
+                              packaging_order_id?: number | null;
+                              goods_id?: number;
+                              goods_name?: string | null;
+                              packaging_kind?: string | null;
+                              qty?: number;
+                              status?: string;
+                              error?: string | null;
+                            }>)
+                          : [];
+                        const createdCnt = Number(d.created_orders ?? 0);
+                        const failedCnt = Number(
+                          d.failed_orders ??
+                            (Array.isArray(d.errors) ? d.errors.length : d.error ? 1 : 0)
+                        );
+                        const pendingCnt = Number(d.pending_orders ?? 0);
+                        const pausedCnt = Number(d.paused_orders ?? 0);
+                        const legacyErrors = Array.isArray(d.errors)
+                          ? (d.errors as string[])
+                          : d.error
+                          ? [String(d.error)]
+                          : [];
+
+                        return (
+                          <div
+                            key={`${r.id}-d-${idx}`}
+                            className="p-2 rounded-lg bg-[var(--surface)] border border-[var(--border-subtle)]/60 text-[11px] space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1 min-w-0 flex-1">
+                                <span className="font-mono text-[var(--accent-1)] shrink-0">
+                                  {String(d.photo_id || "")}
+                                </span>
+                                {Boolean(d.photo_id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void navigator.clipboard.writeText(String(d.photo_id));
+                                      showToast("素材ID已复制", "info");
+                                    }}
+                                    className="inline-flex items-center text-[var(--text-muted)] hover:text-[var(--accent-1)] mr-1 cursor-pointer shrink-0"
+                                    title="复制素材ID"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                  </button>
+                                )}
+                                <span className="text-[var(--text-main)] truncate">
+                                  {String(d.photo_name || "")}
+                                </span>
+                              </div>
+                              <div className="shrink-0 flex items-center gap-2 tabular-nums">
+                                {r.trigger_type !== "dry_run" && (
+                                  <span className="flex items-center gap-1.5">
+                                    <span
+                                      className={
+                                        createdCnt > 0
+                                          ? "text-[var(--tone-emerald-text)] font-medium"
+                                          : "text-[var(--text-muted)]"
+                                      }
+                                    >
+                                      成功 {createdCnt} 单
+                                    </span>
+                                    <span
+                                      className={
+                                        failedCnt > 0
+                                          ? "text-[var(--tone-rose-text)] font-medium"
+                                          : "text-[var(--text-muted)]"
+                                      }
+                                    >
+                                      失败 {failedCnt} 单
+                                    </span>
+                                    {pendingCnt > 0 && (
+                                      <span className="text-[var(--tone-amber-text)]">
+                                        排队 {pendingCnt}
+                                      </span>
+                                    )}
+                                    {pausedCnt > 0 && (
+                                      <span className="text-[var(--tone-rose-text)]">
+                                        暂停 {pausedCnt}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {ms && (
+                              <div className="text-[var(--text-muted)] tabular-nums">
+                                消耗 ¥{Number(ms.cost_total ?? 0).toFixed(2)} · GMV ¥
+                                {Number(ms.gmv ?? 0).toFixed(2)} · ROI{" "}
+                                {Number(ms.roi ?? 0).toFixed(2)} · 3s完播{" "}
+                                {Number(ms.play_3s_rate ?? 0).toFixed(1)}%
+                              </div>
+                            )}
+
+                            {orders.length > 0 ? (
+                              <div className="pt-1 border-t border-[var(--border-subtle)]/50 space-y-1">
+                                {orders.map((ord, oIdx) => {
+                                  const st = ord.status || "";
+                                  const stBadge =
+                                    st === "succeeded"
+                                      ? { cls: "badge-emerald", text: "成功" }
+                                      : st === "failed"
+                                      ? { cls: "badge-rose", text: "失败" }
+                                      : st === "paused_balance"
+                                      ? { cls: "badge-rose", text: "余额不足暂停" }
+                                      : st === "cancelled"
+                                      ? { cls: "badge-slate", text: "已取消" }
+                                      : { cls: "badge-amber", text: "排队中" };
+                                  const modeTitle =
+                                    ord.goods_name ||
+                                    getPackagingKindLabel(ord.packaging_kind || undefined);
+                                  return (
+                                    <div
+                                      key={`${r.id}-d-${idx}-o-${ord.queue_id ?? oIdx}`}
+                                      className="flex items-start gap-1.5 flex-wrap leading-relaxed"
+                                    >
+                                      <span
+                                        className={`px-1.5 py-0 rounded border text-[10px] font-medium shrink-0 ${stBadge.cls}`}
+                                      >
+                                        {stBadge.text}
+                                      </span>
+                                      {ord.packaging_order_id != null && (
+                                        <span className="font-mono text-[var(--text-muted)] shrink-0">
+                                          #{ord.packaging_order_id}
+                                        </span>
+                                      )}
+                                      <span className="font-medium text-[var(--text-main)] shrink-0">
+                                        {modeTitle}
+                                        {ord.qty ? ` × ${ord.qty}` : ""}
+                                      </span>
+                                      {ord.error && (
+                                        <span className="text-[var(--tone-rose-text)] break-all">
+                                          ：{ord.error}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              legacyErrors.length > 0 && (
+                                <div className="text-[var(--tone-rose-text)] break-all">
+                                  {legacyErrors.join("；")}
+                                </div>
+                              )
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {r.error_message && (
-                  <div className="text-[var(--tone-rose-text)]">{r.error_message}</div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Modal>

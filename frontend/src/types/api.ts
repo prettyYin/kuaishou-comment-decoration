@@ -176,6 +176,8 @@ export interface LiveRoom {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   input_raw: string;
   input_type: LiveInputType;
   kuaishou_id?: string | null;
@@ -215,6 +217,8 @@ export interface DspAuthorizedTalent {
   oauth_account_name?: string | null;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   already_monitored: boolean;
 }
 
@@ -330,6 +334,8 @@ export interface FeishuGroup {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   name: string;
   description?: string | null;
   is_active: boolean;
@@ -384,6 +390,8 @@ export interface MaterialRecord {
   renamed_at?: string | null;
   visibility_status: VisibilityStatus;
   visibility_updated_at?: string | null;
+  metrics_snapshot?: MaterialMetricsSnapshot | null;
+  metrics_updated_at?: string | null;
   creator_account_id?: number | null;
   created_at: string;
   updated_at: string;
@@ -402,6 +410,8 @@ export interface OAuthAccountOption {
   account_name: string;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   primary_advertiser_id?: string | null;
   advertiser_count: number;
   status: string;
@@ -589,6 +599,7 @@ export interface PackagingOrder {
   completed_at?: string | null;
   created_by?: number | null;
   auto_rule_id?: number | null;
+  auto_rule_name?: string | null;
   auto_reply_enabled?: boolean;
   reply_task?: CommentReplyTask | null;
   created_at: string;
@@ -651,11 +662,66 @@ export interface CommentReplyTask {
   items: CommentReplyItem[];
 }
 
+export type MetricDateMode =
+  | "today"
+  | "yesterday"
+  | "recent_3d"
+  | "recent_7d"
+  | "recent_30d"
+  | "follow_rule_date";
+
+export type MetricSortBy =
+  | "cost_desc"
+  | "gmv_desc"
+  | "roi_desc"
+  | "create_time_desc";
+
+export interface MetricRangeFilter {
+  min?: number | null;
+  max?: number | null;
+}
+
+export interface MetricFilters {
+  cost_total?: MetricRangeFilter;
+  gmv?: MetricRangeFilter;
+  roi?: MetricRangeFilter;
+  order_count?: MetricRangeFilter;
+  impressions?: MetricRangeFilter;
+  clicks?: MetricRangeFilter;
+  ctr?: MetricRangeFilter;
+  cvr?: MetricRangeFilter;
+  cpm?: MetricRangeFilter;
+  play_3s_rate?: MetricRangeFilter;
+  play_5s_rate?: MetricRangeFilter;
+  play_end_rate?: MetricRangeFilter;
+}
+
+export interface MaterialMetricsSnapshot {
+  cost_total: number;
+  gmv: number;
+  roi: number;
+  order_count: number;
+  impressions: number;
+  clicks: number;
+  ctr: number;
+  cvr: number;
+  cpm: number;
+  play_3s_rate?: number;
+  play_5s_rate?: number;
+  play_end_rate?: number;
+  metric_date_mode?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  sources?: string[];
+}
+
 export interface AutoPackagingRule {
   id: number;
   name: string;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   oauth_account_ids: number[];
   include_keywords: string[];
   exclude_keywords: string[];
@@ -663,6 +729,9 @@ export interface AutoPackagingRule {
   recent_days: number;
   fixed_start_date?: string | null;
   fixed_end_date?: string | null;
+  metric_date_mode?: MetricDateMode | string;
+  metric_filters?: MetricFilters;
+  metric_sort_by?: MetricSortBy | string;
   modes_config: Array<PackagingModeOrderPayload & { goods_display_name?: string }>;
   auto_reply_enabled: boolean;
   enabled: boolean;
@@ -674,6 +743,8 @@ export interface AutoPackagingRule {
   feishu_group_ids?: number[];
   feishu_group_name?: string | null;
   today_ordered_count: number;
+  pending_queue_count?: number;
+  paused_queue_count?: number;
   last_run_at?: string | null;
   next_run_at?: string | null;
   last_run_status: string;
@@ -686,6 +757,7 @@ export interface AutoPackagingRule {
 export interface AutoPackagingRuleUpsertPayload {
   name: string;
   brand_id: number;
+  spu_id?: number | null;
   oauth_account_ids: number[];
   include_keywords: string[];
   exclude_keywords: string[];
@@ -693,12 +765,15 @@ export interface AutoPackagingRuleUpsertPayload {
   recent_days: number;
   fixed_start_date?: string | null;
   fixed_end_date?: string | null;
+  metric_date_mode?: MetricDateMode;
+  metric_filters?: MetricFilters;
+  metric_sort_by?: MetricSortBy;
   modes_config: PackagingModeOrderPayload[];
   auto_reply_enabled: boolean;
   interval_minutes: number;
-  max_materials_per_run: number;
-  max_materials_per_day: number;
-  min_balance_guard: number;
+  max_materials_per_run?: number;
+  max_materials_per_day?: number;
+  min_balance_guard?: number | string;
   feishu_group_id?: number | null;
   feishu_group_ids?: number[];
 }
@@ -730,6 +805,7 @@ export interface AutoPackagingDryRunItem {
   create_time?: number | null;
   cover_url?: string | null;
   already_in_ledger: boolean;
+  metrics?: MaterialMetricsSnapshot | null;
 }
 
 export interface AutoPackagingDryRunResponse {
@@ -740,7 +816,11 @@ export interface AutoPackagingDryRunResponse {
   estimated_cost_per_material: string | number;
   total_estimated_cost: string | number;
   current_balance?: string | number | null;
+  metric_date_mode?: string;
+  metric_start_date?: string | null;
+  metric_end_date?: string | null;
   items: AutoPackagingDryRunItem[];
+  warnings?: string[];
   errors: string[];
 }
 
@@ -871,6 +951,8 @@ export interface CreatorAccount {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   oauth_account_id?: number | null;
   oauth_account_name?: string | null;
   advertiser_id?: string | null;
@@ -972,6 +1054,8 @@ export interface VisibilityLogRecord {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   material_id?: number | null;
   photo_id: string;
   creator_account_id?: number | null;
@@ -1105,6 +1189,8 @@ export interface KuaishouOAuthAccountItem {
   account_name: string;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   advertiser_ids: string[];
   advertisers?: KuaishouAdvertiserItem[];
   advertiser_count: number;
@@ -1159,6 +1245,8 @@ export interface PendingTagRecoveryItem {
   photo_name?: string | null;
   brand_id?: number | null;
   brand_name?: string | null;
+  spu_id?: number | null;
+  spu_name?: string | null;
   rename_error?: string | null;
   updated_at: string;
 }

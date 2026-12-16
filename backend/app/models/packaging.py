@@ -55,6 +55,8 @@ class Material(Base, TimestampMixin, SoftDeleteMixin):
     renamed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     visibility_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
     visibility_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    metrics_snapshot: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    metrics_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     creator_account_id: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True)
     created_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
     updated_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
@@ -304,6 +306,12 @@ class AutoPackagingRule(Base, TimestampMixin, SoftDeleteMixin):
         index=True,
         nullable=True,
     )
+    spu_id: Mapped[Optional[int]] = mapped_column(
+        BigIntType,
+        ForeignKey("brand_spus.id", name="fk_auto_packaging_rules_spu_id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
     oauth_account_ids: Mapped[list[int]] = mapped_column(JSON, default=list, nullable=False)
     include_keywords: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     exclude_keywords: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
@@ -311,6 +319,9 @@ class AutoPackagingRule(Base, TimestampMixin, SoftDeleteMixin):
     recent_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
     fixed_start_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     fixed_end_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    metric_date_mode: Mapped[str] = mapped_column(String(24), default="recent_7d", nullable=False)
+    metric_filters: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    metric_sort_by: Mapped[str] = mapped_column(String(24), default="cost_desc", nullable=False)
     modes_config: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     auto_reply_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
@@ -374,6 +385,58 @@ class AutoPackagingRun(Base):
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     rule: Mapped["AutoPackagingRule"] = relationship("AutoPackagingRule", back_populates="runs")
+
+
+class AutoPackagingQueueItem(Base, TimestampMixin):
+    __tablename__ = "auto_packaging_queue_items"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id: Mapped[BigIntPK]
+    rule_id: Mapped[int] = mapped_column(
+        BigIntType,
+        ForeignKey(
+            "auto_packaging_rules.id",
+            name="fk_auto_packaging_queue_rule_id",
+            ondelete="CASCADE",
+        ),
+        index=True,
+        nullable=False,
+    )
+    run_id: Mapped[Optional[int]] = mapped_column(
+        BigIntType,
+        ForeignKey(
+            "auto_packaging_runs.id",
+            name="fk_auto_packaging_queue_run_id",
+            ondelete="SET NULL",
+        ),
+        index=True,
+        nullable=True,
+    )
+    material_id: Mapped[int] = mapped_column(
+        BigIntType,
+        ForeignKey(
+            "materials.id",
+            name="fk_auto_packaging_queue_material_id",
+            ondelete="CASCADE",
+        ),
+        index=True,
+        nullable=False,
+    )
+    photo_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    photo_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    yunyeka_goods_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    mode_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    estimated_cost: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), nullable=False
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="pending", index=True, nullable=False
+    )
+    packaging_order_id: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    metrics_snapshot: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class CommentReplyTask(Base, TimestampMixin):

@@ -19,6 +19,7 @@ from app.models.live import (
 )
 from app.models.notification import Announcement, AnnouncementRead, InAppNotification
 from app.models.packaging import (
+    AutoPackagingQueueItem,
     AutoPackagingRule,
     AutoPackagingRun,
     CommentGroup,
@@ -69,6 +70,7 @@ __all__ = [
     "PackagingOrder",
     "AutoPackagingRule",
     "AutoPackagingRun",
+    "AutoPackagingQueueItem",
     "CommentReplyTask",
     "CommentReplyItem",
     "CreatorAccount",

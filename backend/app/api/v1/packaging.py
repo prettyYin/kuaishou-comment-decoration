@@ -21,6 +21,7 @@ from app.api.deps import (
 from app.core.rbac import user_has_permissions
 from app.models.auth import User
 from app.models.packaging import (
+    AutoPackagingRule,
     CommentGroup,
     CommentItem,
     CommentReplyTask,
@@ -313,6 +314,24 @@ def delete_yunyeka_mapping(
     return MessageResponse(message="已删除嗨创商品配置")
 
 
+def _attach_auto_rule_names(
+    db: Session, orders_out: list[PackagingOrderOut]
+) -> list[PackagingOrderOut]:
+    rule_ids = list({int(o.auto_rule_id) for o in orders_out if o.auto_rule_id is not None})
+    if not rule_ids:
+        return orders_out
+    rows = db.execute(
+        select(AutoPackagingRule.id, AutoPackagingRule.name).where(
+            AutoPackagingRule.id.in_(rule_ids)
+        )
+    ).all()
+    name_map = {int(rid): rname for rid, rname in rows}
+    for o in orders_out:
+        if o.auto_rule_id is not None:
+            o.auto_rule_name = name_map.get(int(o.auto_rule_id))
+    return orders_out
+
+
 @router.get("/orders", response_model=PaginatedResponse[PackagingOrderOut])
 def list_packaging_orders(
     page: int = Query(default=1, ge=1),
@@ -323,6 +342,7 @@ def list_packaging_orders(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     package_type: Optional[str] = Query(default=None),
     packaging_kind: Optional[str] = Query(default=None),
+    order_source: Optional[str] = Query(default=None),
     order_month: Optional[str] = Query(default=None),
     order_start_date: Optional[str] = Query(default=None),
     order_end_date: Optional[str] = Query(default=None),
@@ -361,6 +381,12 @@ def list_packaging_orders(
         kind_val = packaging_kind.strip()
         stmt = stmt.where(PackagingOrder.packaging_kind == kind_val)
         count_stmt = count_stmt.where(PackagingOrder.packaging_kind == kind_val)
+    if order_source == "auto":
+        stmt = stmt.where(PackagingOrder.auto_rule_id.is_not(None))
+        count_stmt = count_stmt.where(PackagingOrder.auto_rule_id.is_not(None))
+    elif order_source == "manual":
+        stmt = stmt.where(PackagingOrder.auto_rule_id.is_(None))
+        count_stmt = count_stmt.where(PackagingOrder.auto_rule_id.is_(None))
     if order_month and order_month.strip():
         try:
             start_utc, end_utc = parse_year_month_utc_range(order_month)
@@ -436,8 +462,9 @@ def list_packaging_orders(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    items_out = _attach_auto_rule_names(db, [_serialize_order_out(o) for o in rows])
     return PaginatedResponse(
-        items=[_serialize_order_out(o) for o in rows],
+        items=items_out,
         total=total,
         page=page,
         page_size=page_size,
@@ -452,6 +479,7 @@ def list_grouped_packaging_orders(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     package_type: Optional[str] = Query(default=None),
     packaging_kind: Optional[str] = Query(default=None),
+    order_source: Optional[str] = Query(default=None),
     order_month: Optional[str] = Query(default=None),
     order_start_date: Optional[str] = Query(default=None),
     order_end_date: Optional[str] = Query(default=None),
@@ -473,6 +501,10 @@ def list_grouped_packaging_orders(
         filters.append(PackagingOrder.package_type == package_type)
     if packaging_kind and packaging_kind.strip():
         filters.append(PackagingOrder.packaging_kind == packaging_kind.strip())
+    if order_source == "auto":
+        filters.append(PackagingOrder.auto_rule_id.is_not(None))
+    elif order_source == "manual":
+        filters.append(PackagingOrder.auto_rule_id.is_(None))
     if order_month and order_month.strip():
         try:
             start_utc, end_utc = parse_year_month_utc_range(order_month)
@@ -612,6 +644,9 @@ def list_grouped_packaging_orders(
                 orders=[_serialize_order_out(o) for o in mat_orders],
             )
         )
+
+    all_child_orders = [o for grp in out_groups for o in grp.orders]
+    _attach_auto_rule_names(db, all_child_orders)
 
     return PaginatedResponse(
         items=out_groups,

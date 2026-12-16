@@ -4,7 +4,10 @@ from apscheduler.schedulers.base import BaseScheduler
 from sqlalchemy import select
 
 from app.database import SessionLocal
-from app.jobs.auto_packaging_job import run_auto_packaging_job
+from app.jobs.auto_packaging_job import (
+    run_auto_packaging_job,
+    run_auto_packaging_queue_job,
+)
 from app.jobs.comment_reply_job import run_comment_reply_poll_job
 from app.jobs.live_job import run_live_monitor_job
 from app.jobs.order_poll_job import run_order_poll_job
@@ -75,6 +78,16 @@ def register_jobs(scheduler: BaseScheduler) -> None:
         seconds=60,
         id="auto_packaging_tick_job",
         name="自动化包装规则定时扫描",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        run_auto_packaging_queue_job,
+        trigger="interval",
+        seconds=120,
+        id="auto_packaging_queue_job",
+        name="自动化包装队列串行消费与余额恢复续单",
         max_instances=1,
         coalesce=True,
         replace_existing=True,

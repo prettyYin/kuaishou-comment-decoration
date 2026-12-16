@@ -148,6 +148,7 @@ def _query_esp_photo_metadata_for_advertiser(
     *,
     oauth_account_id: int | None = None,
     raise_on_auth_error: bool = False,
+    skip_older_fallback: bool = False,
 ) -> dict[str, dict[str, Any]]:
     headers = {
         "Access-Token": access_token,
@@ -196,38 +197,39 @@ def _query_esp_photo_metadata_for_advertiser(
             continue
 
     # Pass 2: singular photo_id fallback (exempt from start_time/end_time for older videos)
-    missing = [pid for pid in target_ids if pid not in found]
-    for pid in missing:
-        req_body = {
-            "page_num": 1,
-            "page_size": 10,
-            "photo_id": pid,
-        }
-        if adv_val is not None:
-            req_body["advertiser_id"] = adv_val
-        try:
-            resp = client.post(DSP_PHOTO_LIST_URL, headers=headers, json=req_body)
-            if resp.status_code in (401, 403) and raise_on_auth_error:
-                raise ValueError("快手授权令牌已失效或无权限，请在「系统与配置」中刷新或重新授权")
-            if resp.status_code >= 400:
+    if not skip_older_fallback:
+        missing = [pid for pid in target_ids if pid not in found]
+        for pid in missing:
+            req_body = {
+                "page_num": 1,
+                "page_size": 10,
+                "photo_id": pid,
+            }
+            if adv_val is not None:
+                req_body["advertiser_id"] = adv_val
+            try:
+                resp = client.post(DSP_PHOTO_LIST_URL, headers=headers, json=req_body)
+                if resp.status_code in (401, 403) and raise_on_auth_error:
+                    raise ValueError("快手授权令牌已失效或无权限，请在「系统与配置」中刷新或重新授权")
+                if resp.status_code >= 400:
+                    continue
+                body = resp.json()
+                if body.get("code") != 0:
+                    if raise_on_auth_error and _is_esp_auth_error(body.get("code"), body.get("message")):
+                        raise ValueError(f"快手授权异常：{body.get('message') or '令牌已过期，请先续期或重新授权'}")
+                    continue
+                for item in _extract_esp_photo_items(body):
+                    parsed = _parse_photo_item(
+                        item,
+                        str(adv) if adv else None,
+                        oauth_account_id=oauth_account_id,
+                    )
+                    if parsed:
+                        found[parsed[0]] = parsed[1]
+            except ValueError:
+                raise
+            except Exception:
                 continue
-            body = resp.json()
-            if body.get("code") != 0:
-                if raise_on_auth_error and _is_esp_auth_error(body.get("code"), body.get("message")):
-                    raise ValueError(f"快手授权异常：{body.get('message') or '令牌已过期，请先续期或重新授权'}")
-                continue
-            for item in _extract_esp_photo_items(body):
-                parsed = _parse_photo_item(
-                    item,
-                    str(adv) if adv else None,
-                    oauth_account_id=oauth_account_id,
-                )
-                if parsed:
-                    found[parsed[0]] = parsed[1]
-        except ValueError:
-            raise
-        except Exception:
-            continue
 
     return found
 
@@ -382,6 +384,7 @@ def fetch_photo_metadata(
     oauth_account_id: int | None = None,
     advertiser_id: str | None = None,
     raise_on_auth_error: bool = False,
+    skip_older_fallback: bool = False,
     http_client: httpx.Client | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Query ESP photo/v2/list for photo_name / photo_tag / media urls across authorized advertisers."""
@@ -453,6 +456,7 @@ def fetch_photo_metadata(
                     remaining,
                     oauth_account_id=oauth_account_id,
                     raise_on_auth_error=raise_on_auth_error,
+                    skip_older_fallback=skip_older_fallback,
                 )
                 result.update(found)
         else:

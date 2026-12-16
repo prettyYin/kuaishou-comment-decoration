@@ -137,6 +137,7 @@ type LedgerColumnKey =
   | "packaging_status"
   | "rename_status"
   | "visibility_status"
+  | "metrics"
   | "created_at"
   | "actions";
 
@@ -155,6 +156,7 @@ const DEFAULT_LEDGER_COLUMNS: LedgerColumnDef[] = [
   { key: "packaging_status", label: "包装情况", thClass: "py-3.5 px-4 font-semibold" },
   { key: "rename_status", label: "金牛标签状态", thClass: "py-3.5 px-4 font-semibold" },
   { key: "visibility_status", label: "可见性", thClass: "py-3.5 px-4 font-semibold" },
+  { key: "metrics", label: "投放指标", thClass: "py-3.5 px-4 font-semibold whitespace-nowrap" },
   { key: "created_at", label: "导入时间", thClass: "py-3.5 px-4 font-semibold" },
   { key: "actions", label: "操作", thClass: "py-3.5 px-4 font-semibold text-right" },
 ];
@@ -309,6 +311,7 @@ export function MaterialsLedgerPage() {
     }
   }, [searchParams, canLedger, canOrders, canAutomation, activeTab, defaultPermittedTab]);
   const [activeOrderCount, setActiveOrderCount] = useState<number>(0);
+  const [automationRefreshTick, setAutomationRefreshTick] = useState<number>(0);
 
   const [materials, setMaterials] = useState<MaterialRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -542,6 +545,8 @@ export function MaterialsLedgerPage() {
   const [orderSearch, setOrderSearch] = useState("");
   const [orderFilterType, setOrderFilterType] = useState("");
   const [orderFilterStatus, setOrderFilterStatus] = useState("");
+  const [orderFilterSource, setOrderFilterSource] = useState<"" | "auto" | "manual">("");
+  const [orderMoreFiltersOpen, setOrderMoreFiltersOpen] = useState(false);
   const [orderFilterStartDate, setOrderFilterStartDate] = useState("");
   const [orderFilterEndDate, setOrderFilterEndDate] = useState("");
   const [syncingOrders, setSyncingOrders] = useState(false);
@@ -826,6 +831,7 @@ export function MaterialsLedgerPage() {
           package_type: packageTypeParam,
           packaging_kind: packagingKindParam,
           status: orderFilterStatus || undefined,
+          order_source: orderFilterSource || undefined,
           order_start_date: orderFilterStartDate || undefined,
           order_end_date: orderFilterEndDate || undefined,
         }
@@ -853,6 +859,7 @@ export function MaterialsLedgerPage() {
     orderSearchField,
     orderFilterType,
     orderFilterStatus,
+    orderFilterSource,
     orderFilterStartDate,
     orderFilterEndDate,
     showToast,
@@ -2535,6 +2542,9 @@ export function MaterialsLedgerPage() {
               const jobs: Array<Promise<unknown>> = [loadMaterials(), loadActiveOrderCount()];
               if (activeTab === "orders") {
                 jobs.push(loadOrdersList());
+              } else if (activeTab === "automation") {
+                setAutomationRefreshTick((n) => n + 1);
+                jobs.push(loadPackagingDeps());
               }
               void Promise.all(jobs).finally(() => {
                 setManualRefreshing(false);
@@ -3381,6 +3391,33 @@ export function MaterialsLedgerPage() {
                             <VisibilityStatusBadge status={m.visibility_status} />
                           </td>
                         );
+                      case "metrics": {
+                        const ms = m.metrics_snapshot;
+                        return (
+                          <td
+                            key={`cell-${m.id}-metrics`}
+                            className="py-3.5 px-4 whitespace-nowrap text-xs"
+                            title={
+                              ms
+                                ? `消耗 ¥${Number(ms.cost_total ?? 0).toFixed(2)} | GMV ¥${Number(ms.gmv ?? 0).toFixed(2)} | ROI ${Number(ms.roi ?? 0).toFixed(2)} | 订单 ${ms.order_count ?? 0} | 曝光 ${ms.impressions ?? 0} | 点击 ${ms.clicks ?? 0} | CTR ${Number(ms.ctr ?? 0).toFixed(2)}% | CVR ${Number(ms.cvr ?? 0).toFixed(2)}% | CPM ¥${Number(ms.cpm ?? 0).toFixed(2)} | 3s完播 ${Number(ms.play_3s_rate ?? 0).toFixed(2)}% | 5s完播 ${Number(ms.play_5s_rate ?? 0).toFixed(2)}% | 完播 ${Number(ms.play_end_rate ?? 0).toFixed(2)}%${ms.start_date && ms.end_date ? ` (${ms.start_date} ~ ${ms.end_date})` : ""}${m.metrics_updated_at ? ` · 更新于 ${formatDateTime(m.metrics_updated_at)}` : ""}`
+                                : "暂无投放指标快照"
+                            }
+                          >
+                            {ms ? (
+                              <div className="space-y-0.5 leading-tight">
+                                <div className="font-semibold text-[var(--text-main)] tabular-nums">
+                                  消耗 ¥{Number(ms.cost_total ?? 0).toFixed(2)}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                  GMV ¥{Number(ms.gmv ?? 0).toFixed(2)} · ROI {Number(ms.roi ?? 0).toFixed(2)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                        );
+                      }
                       case "created_at":
                         return (
                           <td
@@ -3611,6 +3648,54 @@ export function MaterialsLedgerPage() {
                 </button>
               </PermissionGate>
             </div>
+
+            <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setOrderMoreFiltersOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent-1)] cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-1)]" />
+                <span>更多筛选</span>
+                {orderFilterSource !== "" && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] border border-[var(--accent-1)]/40 bg-[var(--accent-1)]/15 text-[var(--accent-1)]">
+                    已设 1 项
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {orderMoreFiltersOpen && (
+              <div className="pt-3 mt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <label className="text-xs text-[var(--text-muted)] shrink-0">下单来源：</label>
+                  <select
+                    value={orderFilterSource}
+                    onChange={(e) => {
+                      setOrderFilterSource(e.target.value as "" | "auto" | "manual");
+                      setOrdersPage(1);
+                    }}
+                    className="px-3 py-1.5 rounded-xl theme-select text-xs cursor-pointer"
+                  >
+                    <option value="">全部来源</option>
+                    <option value="auto">自动化下单</option>
+                    <option value="manual">手动下单</option>
+                  </select>
+                </div>
+                {orderFilterSource !== "" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderFilterSource("");
+                      setOrdersPage(1);
+                    }}
+                    className="text-xs text-[var(--text-muted)] hover:text-[var(--tone-rose-text)] cursor-pointer"
+                  >
+                    重置筛选
+                  </button>
+                )}
+              </div>
+            )}
           </GlassCard>
 
           {/* Order Center List (Grouped by Material ID) */}
@@ -3777,6 +3862,19 @@ export function MaterialsLedgerPage() {
                                 >
                                   {primaryLabel} × {totalNum}
                                 </span>
+                                {order.auto_rule_id != null && (
+                                  <span
+                                    className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-semibold border badge-violet"
+                                    title={
+                                      order.auto_rule_name
+                                        ? `自动化规则：${order.auto_rule_name}`
+                                        : `自动化规则 #${order.auto_rule_id}`
+                                    }
+                                  >
+                                    <Bot className="w-3 h-3" />
+                                    自动化
+                                  </span>
+                                )}
                                 <OrderStatusBadge status={order.status} title={rawCodeTitle} />
                                 {order.status === "failed" &&
                                   (order.packaging_kind || "text_comment") === "text_comment" &&
@@ -4049,6 +4147,7 @@ export function MaterialsLedgerPage() {
           onOrdersCreated={async () => {
             await Promise.all([loadMaterials(), loadActiveOrderCount()]);
           }}
+          refreshSignal={automationRefreshTick}
         />
       )}
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -17,12 +17,14 @@ from app.api.deps import (
     require_permissions,
     resolve_list_brand_filter,
 )
-from app.models.auth import Brand, User
+from app.models.auth import Brand, BrandSpu, User
 from app.models.base import mark_soft_deleted, utcnow_naive
 from app.models.live import FeishuNotificationGroup
 from app.models.packaging import (
+    AutoPackagingQueueItem,
     AutoPackagingRule,
     AutoPackagingRun,
+    CommentGroup,
     YunyekaGoodsMapping,
 )
 from app.models.system import KuaishouOAuthAccount
@@ -35,10 +37,12 @@ from app.schemas.automation import (
 )
 from app.schemas.common import MessageResponse, PaginatedResponse
 from app.services.auto_packaging import (
+    build_run_details_from_queue_items,
     dry_run_auto_rule,
     execute_auto_rule,
     get_rule_today_ordered_count,
 )
+from app.services.kuaishou_report import normalize_metric_filters
 from app.services.packaging import validate_order_quantity
 
 router = APIRouter(prefix="/automation", tags=["automation"])
@@ -46,8 +50,13 @@ router = APIRouter(prefix="/automation", tags=["automation"])
 
 def _serialize_rule(db: Session, rule: AutoPackagingRule) -> AutoPackagingRuleOut:
     out = AutoPackagingRuleOut.model_validate(rule)
+    out.metric_date_mode = rule.metric_date_mode or "recent_7d"
+    out.metric_filters = normalize_metric_filters(rule.metric_filters)
+    out.metric_sort_by = rule.metric_sort_by or "cost_desc"
     if rule.brand_id is not None:
         out.brand_name = db.scalar(select(Brand.name).where(Brand.id == rule.brand_id))
+    if getattr(rule, "spu_id", None) is not None:
+        out.spu_name = db.scalar(select(BrandSpu.name).where(BrandSpu.id == rule.spu_id))
     feishu_ids: list[int] = []
     if getattr(rule, "feishu_group_ids_json", None):
         try:
@@ -68,6 +77,28 @@ def _serialize_rule(db: Session, rule: AutoPackagingRule) -> AutoPackagingRuleOu
         fg_names = [fg_map[gid] for gid in feishu_ids if gid in fg_map]
         out.feishu_group_name = "、".join(fg_names) if fg_names else None
     out.today_ordered_count = get_rule_today_ordered_count(db, rule.id)
+    out.pending_queue_count = int(
+        db.scalar(
+            select(func.count())
+            .select_from(AutoPackagingQueueItem)
+            .where(
+                AutoPackagingQueueItem.rule_id == rule.id,
+                AutoPackagingQueueItem.status.in_(("pending", "processing")),
+            )
+        )
+        or 0
+    )
+    out.paused_queue_count = int(
+        db.scalar(
+            select(func.count())
+            .select_from(AutoPackagingQueueItem)
+            .where(
+                AutoPackagingQueueItem.rule_id == rule.id,
+                AutoPackagingQueueItem.status == "paused_balance",
+            )
+        )
+        or 0
+    )
     return out
 
 
@@ -78,6 +109,14 @@ def _validate_rule_payload(
     brand = db.scalar(select(Brand).where(Brand.id == body.brand_id))
     if brand is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="所属品牌不存在")
+
+    if body.spu_id is not None:
+        spu = db.scalar(select(BrandSpu).where(BrandSpu.id == body.spu_id))
+        if spu is None or spu.brand_id != body.brand_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="所选归属商品不存在或不属于当前品牌",
+            )
 
     clean_acc_ids = list(dict.fromkeys(int(aid) for aid in body.oauth_account_ids))
     accounts = list(
@@ -96,10 +135,28 @@ def _validate_rule_payload(
                 detail=f"账户「{acc.account_name}」不属于当前所选品牌",
             )
 
-    if body.date_mode == "fixed_range" and (not body.fixed_start_date or not body.fixed_end_date):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="固定日期模式需填写起止日期"
-        )
+    if body.date_mode == "fixed_range":
+        if not body.fixed_start_date or not body.fixed_end_date:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="固定日期模式需填写起止日期"
+            )
+        try:
+            sd = datetime.strptime(body.fixed_start_date.strip(), "%Y-%m-%d")
+            ed = datetime.strptime(body.fixed_end_date.strip(), "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="固定日期格式无效，请使用 YYYY-MM-DD",
+            ) from exc
+        if sd > ed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="开始日期不能晚于结束日期"
+            )
+        if (ed - sd).days > 31:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="固定日期范围跨度不能超过 31 天",
+            )
 
     if body.feishu_group_id is not None:
         fg = db.scalar(
@@ -141,6 +198,25 @@ def _validate_rule_payload(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"「{mapping.display_name}」需至少选择一个评论分组",
                 )
+            if body.spu_id is not None:
+                check_gids = [int(a["group_id"]) for a in allocs] if allocs else [int(mode.group_id)]
+                for gid in check_gids:
+                    grp = db.scalar(select(CommentGroup).where(CommentGroup.id == gid))
+                    if grp is None:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"评论分组 {gid} 不存在",
+                        )
+                    if grp.brand_id is not None and grp.brand_id != body.brand_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"评论分组「{grp.name}」不属于当前所选品牌",
+                        )
+                    if grp.spu_id is not None and grp.spu_id != body.spu_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"评论分组「{grp.name}」不属于当前所选归属商品",
+                        )
             total_qty = (
                 sum(int(a["count"]) for a in allocs)
                 if allocs
@@ -225,6 +301,7 @@ def create_auto_rule(
     rule = AutoPackagingRule(
         name=body.name.strip(),
         brand_id=body.brand_id,
+        spu_id=body.spu_id,
         oauth_account_ids=list(dict.fromkeys(int(aid) for aid in body.oauth_account_ids)),
         include_keywords=[w.strip() for w in body.include_keywords if w.strip()],
         exclude_keywords=[w.strip() for w in body.exclude_keywords if w.strip()],
@@ -232,12 +309,15 @@ def create_auto_rule(
         recent_days=body.recent_days,
         fixed_start_date=body.fixed_start_date if body.date_mode == "fixed_range" else None,
         fixed_end_date=body.fixed_end_date if body.date_mode == "fixed_range" else None,
+        metric_date_mode=body.metric_date_mode,
+        metric_filters=normalize_metric_filters(body.metric_filters.model_dump(exclude_none=True)),
+        metric_sort_by=body.metric_sort_by,
         modes_config=serialized_modes,
         auto_reply_enabled=body.auto_reply_enabled,
         enabled=False,
         interval_minutes=body.interval_minutes,
-        max_materials_per_run=body.max_materials_per_run,
-        max_materials_per_day=body.max_materials_per_day,
+        max_materials_per_run=body.max_materials_per_run if body.max_materials_per_run is not None else 0,
+        max_materials_per_day=body.max_materials_per_day if body.max_materials_per_day is not None else 0,
         min_balance_guard=body.min_balance_guard,
         feishu_group_id=(body.feishu_group_ids[0] if body.feishu_group_ids else body.feishu_group_id),
         feishu_group_ids_json=json.dumps(
@@ -267,6 +347,7 @@ def update_auto_rule(
 
     rule.name = body.name.strip()
     rule.brand_id = body.brand_id
+    rule.spu_id = body.spu_id
     rule.oauth_account_ids = list(dict.fromkeys(int(aid) for aid in body.oauth_account_ids))
     rule.include_keywords = [w.strip() for w in body.include_keywords if w.strip()]
     rule.exclude_keywords = [w.strip() for w in body.exclude_keywords if w.strip()]
@@ -274,11 +355,16 @@ def update_auto_rule(
     rule.recent_days = body.recent_days
     rule.fixed_start_date = body.fixed_start_date if body.date_mode == "fixed_range" else None
     rule.fixed_end_date = body.fixed_end_date if body.date_mode == "fixed_range" else None
+    rule.metric_date_mode = body.metric_date_mode
+    rule.metric_filters = normalize_metric_filters(body.metric_filters.model_dump(exclude_none=True))
+    rule.metric_sort_by = body.metric_sort_by
     rule.modes_config = serialized_modes
     rule.auto_reply_enabled = body.auto_reply_enabled
     rule.interval_minutes = body.interval_minutes
-    rule.max_materials_per_run = body.max_materials_per_run
-    rule.max_materials_per_day = body.max_materials_per_day
+    if body.max_materials_per_run is not None:
+        rule.max_materials_per_run = body.max_materials_per_run
+    if body.max_materials_per_day is not None:
+        rule.max_materials_per_day = body.max_materials_per_day
     rule.min_balance_guard = body.min_balance_guard
     merged_fids = list(dict.fromkeys(([int(x) for x in (body.feishu_group_ids or []) if int(x) > 0] + ([body.feishu_group_id] if body.feishu_group_id else []))))
     rule.feishu_group_id = merged_fids[0] if merged_fids else None
@@ -310,6 +396,19 @@ def toggle_auto_rule(
             rule.last_error = None
     else:
         rule.next_run_at = None
+        now = utcnow_naive()
+        active_items = list(
+            db.scalars(
+                select(AutoPackagingQueueItem).where(
+                    AutoPackagingQueueItem.rule_id == rule.id,
+                    AutoPackagingQueueItem.status.in_(("pending", "paused_balance")),
+                )
+            ).all()
+        )
+        for q_item in active_items:
+            q_item.status = "cancelled"
+            q_item.error_message = "规则已手动停用"
+            q_item.processed_at = now
     rule.updated_by = current_user.id
     db.commit()
     db.refresh(rule)
@@ -358,7 +457,7 @@ def run_rule_now(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="自动化规则不存在")
     assert_brand_access(current_user, rule.brand_id)
     assert_owner_access(current_user, rule.created_by)
-    run_entry = execute_auto_rule(db, rule, trigger_type="manual")
+    run_entry = execute_auto_rule(db, rule, trigger_type="manual", async_queue=True)
     return AutoPackagingRunOut.model_validate(run_entry)
 
 
@@ -389,8 +488,42 @@ def list_rule_runs(
             .limit(page_size)
         ).all()
     )
+    need_hydrate_ids = [
+        r.id
+        for r in rows
+        if r.trigger_type != "dry_run"
+        and (
+            not r.details
+            or not isinstance(r.details, list)
+            or not isinstance(r.details[0], dict)
+            or "orders" not in r.details[0]
+        )
+    ]
+    hydrated_details_map: dict[int, list[dict]] = {}
+    if need_hydrate_ids:
+        q_rows = list(
+            db.scalars(
+                select(AutoPackagingQueueItem)
+                .where(AutoPackagingQueueItem.run_id.in_(need_hydrate_ids))
+                .order_by(AutoPackagingQueueItem.sort_order.asc(), AutoPackagingQueueItem.id.asc())
+            ).all()
+        )
+        by_run: dict[int, list[AutoPackagingQueueItem]] = {}
+        for qi in q_rows:
+            if qi.run_id is not None:
+                by_run.setdefault(qi.run_id, []).append(qi)
+        for rid, q_list in by_run.items():
+            hydrated_details_map[rid], _ = build_run_details_from_queue_items(q_list)
+
+    items_out: list[AutoPackagingRunOut] = []
+    for r in rows:
+        out = AutoPackagingRunOut.model_validate(r)
+        if r.id in hydrated_details_map:
+            out.details = hydrated_details_map[r.id]
+        items_out.append(out)
+
     return PaginatedResponse(
-        items=[AutoPackagingRunOut.model_validate(r) for r in rows],
+        items=items_out,
         total=total,
         page=page,
         page_size=page_size,
