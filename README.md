@@ -6,7 +6,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![Database](https://img.shields.io/badge/DB-SQLite%20%7C%20MySQL%208.0-4479A1)
+![Database](https://img.shields.io/badge/DB-SQLite%20%7C%20MySQL%208.0%20%2F%208.4-4479A1)
 
 ## 功能概览
 
@@ -18,6 +18,19 @@
 | 自动化规则 | 结合磁力金牛标准+全站推广投放指标（消耗、GMV、ROI、3s/5s/完播率等）筛选素材，支持归属商品回填、5~10s 串行防频下单队列与余额恢复自动续单 |
 | 视频可见性管理 | 扫码或 Cookie 绑定快手创作者账号，支持同步主页后批量删除作品及操作留痕 |
 | 权限与凭据管理 | JWT + 细粒度 RBAC + 多品牌隔离，Fernet 加密凭据池、登录态保活告警与全量审计 |
+
+## 适配平台
+
+- **业务平台**：快手磁力金牛（标准/全站推广）、快手主站与直播间（暂不支持其他广告平台）
+- **外部生态**：嗨创（Yunyeka）下单接口、飞书群机器人、SandBase（可选短链兜底）
+- **运行环境**：Windows / Linux (Docker) / macOS；数据库支持 SQLite 与 MySQL 8.0 / 8.4；现代桌面浏览器访问
+
+## 前置条件
+
+- **磁力金牛开放平台资质（必需）**：完成企业开发者认证并创建应用（`AppID` / `Secret`），开通视频库、标准/全站报表、打标及评论查评/回复权限，并获得目标广告主 OAuth 授权。
+- **嗨创 API 凭据与 IP 白名单（包装必需）**：获取 `TokenID` / `TokenKey`，并将**后端服务器固定公网 IP** 加入白名单（终端用户无需单独加白）。
+- **可选配置**：飞书群机器人 Webhook（开播/余额/登录态告警）、快手创作者登录态（批量删作品）、SandBase API Key（短链兜底，代理见 [docs/sandbase-overseas-relay.md](docs/sandbase-overseas-relay.md)）。
+- **基础环境**：本地需 Python 3.12+（[`uv`](https://docs.astral.sh/uv/)）与 Node.js 22+；生产推荐 Docker Compose 或固定公网 IP 服务器 + MySQL 8.0 / 8.4。
 
 ## 界面预览
 
@@ -63,7 +76,7 @@
 | --- | --- |
 | 后端 | Python 3.12 (`uv`) · FastAPI · SQLAlchemy 2.0 · Alembic · APScheduler · httpx · Playwright |
 | 前端 | React 19 · TypeScript · Vite · Tailwind CSS v4 · React Router · Framer Motion |
-| 数据库 | SQLite (WAL，本地开发) / MySQL 8.0 (生产环境，通过 `DATABASE_URL` 切换) |
+| 数据库 | SQLite (WAL，本地开发) / MySQL 8.0 / 8.4 (生产环境，通过 `DATABASE_URL` 切换) |
 | 部署 | Docker Compose (Nginx + FastAPI + MySQL) / Windows 计划任务脚本 |
 
 ## 目录结构
@@ -73,7 +86,7 @@
 ├── backend/              # FastAPI 应用、Alembic 迁移与 pytest 测试
 ├── frontend/             # React + Vite 前端工程
 ├── deploy/               # Dockerfile、Nginx 配置及 Windows 部署脚本
-├── docs/                 # 网络中转配置等补充文档及系统界面截图 (docs/images/)
+├── docs/                 # MySQL 迁移指南、网络中转配置等文档及系统界面截图 (docs/images/)
 ├── docker-compose.yml    # 生产编排 (MySQL + Backend + Frontend)
 ├── start_local.ps1       # Windows 本地一键启动脚本
 └── .env.example          # 环境变量模板
@@ -123,10 +136,11 @@ docker compose up -d --build
 
 ## 配置说明
 
-- **核心密钥**：首次启动前需在 `.env` 中配置 `FERNET_KEY`、`JWT_SECRET_KEY` 与 `INITIAL_ADMIN_PASSWORD`（使用 `start_local.ps1` 时会自动生成密钥）。
-- **数据库切换**：本地默认 `sqlite:///./data/app.db`，生产环境修改 `DATABASE_URL` 为 MySQL 连接串即可，表结构统一由 Alembic 管理。
-- **外部凭据**：磁力金牛 OAuth / 网页登录态、快手创作者账号、SandBase Key 与嗨创凭据均在系统「系统与配置」页面录入，后端使用 Fernet 加密存储。
-- **短链网络代理**：SandBase 接口如需通过代理访问，可在系统内配置 HTTP/SOCKS5 代理或 Clash 节点，详见 [docs/sandbase-overseas-relay.md](docs/sandbase-overseas-relay.md)。
+- **核心密钥**：在 `.env` 配置 `FERNET_KEY`、`JWT_SECRET_KEY` 与 `INITIAL_ADMIN_PASSWORD`（`start_local.ps1` 自动生成）；`FERNET_KEY` 用于加密库内所有 Token/Cookie/密钥，迁移环境时务必保持一致。
+- **数据库切换与迁移**：本地默认 SQLite，生产改 `DATABASE_URL` 即可切换 MySQL 8.0 / 8.4；SQLite 无损迁移指南见 [docs/mysql-migration.md](docs/mysql-migration.md)。
+- **多环境调度隔离**：通过 `SCHEDULER_ENABLED` 控制定时任务开关，测试环境复用线上 Token 时建议设置 `SCHEDULER_DISABLED_JOBS=kuaishou_token_refresh_job,account_session_keepalive_job`，防止本地续期顶掉线上 Token。
+- **外部凭据**：磁力金牛 OAuth、创作者账号、SandBase 与嗨创凭据均在「系统与配置」录入，后端 Fernet 加密存储。
+- **网络代理**：SandBase 如需代理，可在系统内配置 HTTP/SOCKS5 或中转节点，详见 [docs/sandbase-overseas-relay.md](docs/sandbase-overseas-relay.md)。
 
 ## 测试与构建
 
@@ -142,3 +156,9 @@ cd ..\frontend
 npm run typecheck
 npm run build
 ```
+
+## 注意事项
+
+- 严禁提交 `.env`、数据库文件及真实 Token/Cookie 到仓库。
+- 自动化规则涉及真实扣费，启用前请先使用「试运行预览」核验并配置余额告警。
+- 仅限在合法授权的投放账号与业务范围内使用，请遵守相关平台服务协议。
