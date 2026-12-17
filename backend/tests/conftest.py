@@ -41,6 +41,7 @@ VIEWER_PASSWORD = "Viewer@123456"
 @pytest.fixture(autouse=True)
 def block_real_external_http(monkeypatch: pytest.MonkeyPatch) -> None:
     """Guarantee ZERO live outbound HTTP calls to paid/mutating external APIs during tests."""
+    monkeypatch.setattr(settings, "FEISHU_PUSH_ENABLED", True)
     orig_sync_send = httpx.Client.send
     orig_async_send = httpx.AsyncClient.send
 

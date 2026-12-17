@@ -168,7 +168,7 @@ export interface LiveMonitorWindowConfig {
 export type LiveInputType = "kuaishou_id" | "profile_url" | "live_url";
 export type LiveSourceType = "dsp_authorized" | "public_web";
 export type LiveRoomStatus = "live" | "offline" | "unknown";
-export type ProbeHealth = "ok" | "error";
+export type ProbeHealth = "ok" | "error" | "paused_auth";
 export type LiveNotifyEvents = "both" | "live_start" | "live_end";
 export type LiveProbeMode = "public_auto" | "public_only" | "dsp_authorized" | "data_service_only";
 
@@ -176,6 +176,8 @@ export interface LiveRoom {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   input_raw: string;
@@ -214,6 +216,7 @@ export interface DspAuthorizedTalent {
   fans_count?: number | null;
   auth_type?: number | null;
   advertiser_id?: string | null;
+  oauth_account_id?: number | null;
   oauth_account_name?: string | null;
   brand_id?: number | null;
   brand_name?: string | null;
@@ -334,6 +337,8 @@ export interface FeishuGroup {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   name: string;
@@ -410,6 +415,8 @@ export interface OAuthAccountOption {
   account_name: string;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   primary_advertiser_id?: string | null;
@@ -720,6 +727,8 @@ export interface AutoPackagingRule {
   name: string;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   oauth_account_ids: number[];
@@ -1054,6 +1063,8 @@ export interface VisibilityLogRecord {
   id: number;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   material_id?: number | null;
@@ -1189,6 +1200,8 @@ export interface KuaishouOAuthAccountItem {
   account_name: string;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   advertiser_ids: string[];
@@ -1245,6 +1258,8 @@ export interface PendingTagRecoveryItem {
   photo_name?: string | null;
   brand_id?: number | null;
   brand_name?: string | null;
+  oauth_account_id?: number | null;
+  oauth_account_name?: string | null;
   spu_id?: number | null;
   spu_name?: string | null;
   rename_error?: string | null;

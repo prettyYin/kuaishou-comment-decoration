@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_str
@@ -65,6 +65,41 @@ DSP_LIVE_USERINFO_URL = (
 DSP_LIVE_KUAISHOP_URL = (
     "https://ad.e.kuaishou.com/rest/openapi/gw/esp/promotion/map/live/userInfo/kuaishop/list"
 )
+
+_DSP_AUTH_EXPIRED_CODES: set[int] = {401001, 401002, 401003, 402004, 402005}
+
+
+def _is_dsp_auth_expired(code: Any, message: Any = None) -> bool:
+    try:
+        if code is not None and int(code) in _DSP_AUTH_EXPIRED_CODES:
+            return True
+    except (TypeError, ValueError):
+        pass
+    msg = str(message or "").lower()
+    return any(
+        kw in msg
+        for kw in (
+            "access token错误",
+            "access_token",
+            "token expired",
+            "invalid token",
+            "token失效",
+            "授权已失效",
+        )
+    )
+
+
+def _ensure_oauth_expired_alerted(db: Session, acc: KuaishouOAuthAccount) -> None:
+    from app.services.session_guard import handle_account_expired
+
+    handle_account_expired(
+        db,
+        account_kind="kuaishou_oauth",
+        account_id=acc.id,
+        label=acc.account_name,
+        error_msg=acc.last_error or "授权令牌已过期",
+        brand_id=acc.brand_id,
+    )
 
 WEB_HEADERS = {
     "User-Agent": (
@@ -312,8 +347,11 @@ def _resolve_oauth_account_token_and_advs(
         try:
             acc = refresh_oauth_account(db, acc, http_client=http_client)
         except Exception:
-            pass
+            if acc.status == "expired":
+                raise
     tok = decrypt_str(acc.encrypted_access_token)
+    if not tok:
+        raise ValueError(f"授权账号「{acc.account_name}」缺少 access_token")
     advs = _collect_account_advertiser_ids(acc, acc.primary_advertiser_id, limit=limit)
     return tok, advs
 
@@ -424,11 +462,11 @@ def resolve_kuaishou_live_eids_background(room_ids: list[int]) -> None:
         db.close()
 
 
-def _query_dsp_adv_endpoints(
+def _query_dsp_adv_endpoints_with_auth_flag(
     client: httpx.Client,
     access_token: str,
     adv: str | None,
-) -> tuple[list[dict[str, Any]], bool, list[str]]:
+) -> tuple[list[dict[str, Any]], bool, list[str], bool]:
     headers = {
         "Access-Token": access_token,
         "Content-Type": "application/json",
@@ -441,12 +479,17 @@ def _query_dsp_adv_endpoints(
     items: list[dict[str, Any]] = []
     any_ok = False
     errs: list[str] = []
+    auth_expired = False
     for url, req_json in (
         (DSP_LIVE_USERINFO_URL, dict(adv_payload)),
         (DSP_LIVE_KUAISHOP_URL, {**adv_payload, "page_num": 1, "page_size": 20}),
     ):
         try:
             resp = client.post(url, headers=headers, json=req_json)
+            if resp.status_code in (401, 403):
+                auth_expired = True
+                errs.append(f"{url} HTTP {resp.status_code}")
+                continue
             if resp.status_code >= 400:
                 errs.append(f"{url} HTTP {resp.status_code}")
                 continue
@@ -458,7 +501,10 @@ def _query_dsp_adv_endpoints(
             if code == 401000:
                 continue
             if code != 0:
-                errs.append(f"{url} code={code} msg={body.get('message')}")
+                msg = body.get("message")
+                if _is_dsp_auth_expired(code, msg):
+                    auth_expired = True
+                errs.append(f"{url} code={code} msg={msg}")
                 continue
             any_ok = True
             for it in _extract_dsp_list(body):
@@ -470,6 +516,17 @@ def _query_dsp_adv_endpoints(
                     items.append(it)
         except Exception as exc:
             errs.append(f"{url} error: {type(exc).__name__}")
+    return items, any_ok, errs, auth_expired
+
+
+def _query_dsp_adv_endpoints(
+    client: httpx.Client,
+    access_token: str,
+    adv: str | None,
+) -> tuple[list[dict[str, Any]], bool, list[str]]:
+    items, any_ok, errs, _auth_expired = _query_dsp_adv_endpoints_with_auth_flag(
+        client, access_token, adv
+    )
     return items, any_ok, errs
 
 
@@ -479,7 +536,7 @@ def probe_dsp_authorized_batch(
     *,
     http_client: httpx.Client | None = None,
 ) -> dict[int, tuple[str, str, dict[str, Any]]]:
-    """Query both DSP official live userInfo endpoints with brand isolation and two-wave concurrent dispatch."""
+    """Query both DSP official live userInfo endpoints with brand isolation, per-account pause on expiry, and two-wave concurrent dispatch."""
     results: dict[int, tuple[str, str, dict[str, Any]]] = {}
     if not rooms:
         return results
@@ -493,6 +550,7 @@ def probe_dsp_authorized_batch(
         db.scalar(select(KuaishouOAuthAccount.id).limit(1)) is not None
     )
     live_web_cookie = _get_live_web_cookie(db)
+    now = utcnow_naive()
 
     own_client = http_client is None
     client = http_client or httpx.Client(
@@ -501,138 +559,167 @@ def probe_dsp_authorized_batch(
     )
     try:
         for brand_id, brand_rooms in grouped.items():
-            account_batches: list[tuple[str, list[str | None]]] = []
+            # (acc_obj_or_None, access_token, adv_candidates)
+            account_batches: list[tuple[KuaishouOAuthAccount | None, str, list[str | None]]] = []
+            expired_acc_map: dict[int, KuaishouOAuthAccount] = {}
+            account_errors: list[str] = []
 
             if brand_id is not None:
                 accs = list(
                     db.scalars(
                         select(KuaishouOAuthAccount)
-                        .where(
-                            KuaishouOAuthAccount.brand_id == brand_id,
-                            KuaishouOAuthAccount.status != "expired",
-                        )
+                        .where(KuaishouOAuthAccount.brand_id == brand_id)
                         .order_by(KuaishouOAuthAccount.id.asc())
                     ).all()
                 )
-                if accs:
-                    for acc in accs:
-                        try:
-                            tok, advs = _resolve_oauth_account_token_and_advs(
-                                db, acc, http_client=http_client, limit=30
-                            )
-                            account_batches.append((tok, list(advs) if advs else [None]))
-                        except Exception:
-                            continue
-                    if not account_batches:
-                        for r in brand_rooms:
-                            results[r.id] = (
-                                "check_error",
-                                "dsp_authorized",
-                                {"error": "DSP access_token unavailable"},
-                            )
-                        continue
-                elif has_any_oauth_account:
-                    for r in brand_rooms:
-                        results[r.id] = (
-                            "check_error",
-                            "dsp_authorized",
-                            {"error": "当前品牌尚未绑定有效的磁力金牛授权账户"},
-                        )
-                    continue
-                else:
-                    try:
-                        access_token, primary_adv_id = get_valid_access_token_for_brand(
-                            db, brand_id=brand_id, http_client=http_client
-                        )
-                        advs_fallback: list[str | None] = (
-                            [str(primary_adv_id).strip()]
-                            if primary_adv_id and str(primary_adv_id).strip()
-                            else [None]
-                        )
-                        account_batches.append((access_token, advs_fallback))
-                    except Exception:
-                        for r in brand_rooms:
-                            results[r.id] = (
-                                "check_error",
-                                "dsp_authorized",
-                                {"error": "DSP access_token unavailable"},
-                            )
-                        continue
             else:
                 accs = list(
                     db.scalars(
-                        select(KuaishouOAuthAccount)
-                        .where(KuaishouOAuthAccount.status != "expired")
-                        .order_by(KuaishouOAuthAccount.id.asc())
+                        select(KuaishouOAuthAccount).order_by(KuaishouOAuthAccount.id.asc())
                     ).all()
                 )
-                if accs:
-                    for acc in accs:
-                        try:
-                            tok, advs = _resolve_oauth_account_token_and_advs(
-                                db, acc, http_client=http_client, limit=30
-                            )
-                            account_batches.append((tok, list(advs) if advs else [None]))
-                        except Exception:
-                            continue
-                else:
-                    try:
-                        access_token, primary_adv_id = get_valid_access_token_for_brand(
-                            db, brand_id=None, http_client=http_client
-                        )
-                        advs_fallback = (
-                            [str(primary_adv_id).strip()]
-                            if primary_adv_id and str(primary_adv_id).strip()
-                            else [None]
-                        )
-                        account_batches.append((access_token, advs_fallback))
-                    except Exception:
-                        for r in brand_rooms:
-                            results[r.id] = (
-                                "check_error",
-                                "dsp_authorized",
-                                {"error": "DSP access_token unavailable"},
-                            )
-                        continue
 
-            if not account_batches:
+            if accs:
+                for acc in accs:
+                    if acc.status == "expired":
+                        expired_acc_map[acc.id] = acc
+                        continue
+                    if (
+                        acc.refresh_token_expires_at is not None
+                        and acc.refresh_token_expires_at <= now
+                    ):
+                        acc.status = "expired"
+                        acc.last_error = "refresh_token 已过期，请重新使用 auth_code 授权"
+                        db.commit()
+                        _ensure_oauth_expired_alerted(db, acc)
+                        expired_acc_map[acc.id] = acc
+                        continue
+                    try:
+                        tok, advs = _resolve_oauth_account_token_and_advs(
+                            db, acc, http_client=http_client, limit=30
+                        )
+                        account_batches.append((acc, tok, list(advs) if advs else [None]))
+                    except Exception as exc:
+                        if acc.status == "expired":
+                            expired_acc_map[acc.id] = acc
+                        else:
+                            account_errors.append(f"{acc.account_name}: {exc}")
+            elif brand_id is not None and has_any_oauth_account:
                 for r in brand_rooms:
                     results[r.id] = (
                         "check_error",
                         "dsp_authorized",
-                        {"error": "DSP access_token unavailable"},
+                        {"error": "当前品牌尚未绑定有效的磁力金牛授权账户"},
                     )
+                continue
+            else:
+                try:
+                    access_token, primary_adv_id = get_valid_access_token_for_brand(
+                        db, brand_id=brand_id, http_client=http_client
+                    )
+                    advs_fallback: list[str | None] = (
+                        [str(primary_adv_id).strip()]
+                        if primary_adv_id and str(primary_adv_id).strip()
+                        else [None]
+                    )
+                    account_batches.append((None, access_token, advs_fallback))
+                except Exception:
+                    for r in brand_rooms:
+                        results[r.id] = (
+                            "check_error",
+                            "dsp_authorized",
+                            {"error": "DSP access_token unavailable"},
+                        )
+                    continue
+
+            # Immediately pause rooms bound to already-expired OAuth accounts (zero DSP calls)
+            query_rooms: list[LiveRoom] = []
+            for r in brand_rooms:
+                bound_acc_id = getattr(r, "oauth_account_id", None)
+                if bound_acc_id is not None and bound_acc_id in expired_acc_map:
+                    exp_acc = expired_acc_map[bound_acc_id]
+                    _ensure_oauth_expired_alerted(db, exp_acc)
+                    results[r.id] = (
+                        "paused_auth",
+                        "dsp_authorized",
+                        {
+                            "error": f"所属授权账号「{exp_acc.account_name}」令牌已过期，已暂停监控，恢复授权后自动继续",
+                            "oauth_account_id": exp_acc.id,
+                            "oauth_account_name": exp_acc.account_name,
+                        },
+                    )
+                else:
+                    query_rooms.append(r)
+
+            if not query_rooms:
+                continue
+
+            if not account_batches:
+                if expired_acc_map:
+                    for exp_acc in expired_acc_map.values():
+                        _ensure_oauth_expired_alerted(db, exp_acc)
+                    exp_names = "、".join(a.account_name for a in expired_acc_map.values())
+                    for r in query_rooms:
+                        results[r.id] = (
+                            "paused_auth",
+                            "dsp_authorized",
+                            {
+                                "error": f"授权账号（{exp_names}）令牌已过期，已暂停监控，恢复授权后自动继续",
+                                "expired_account_ids": list(expired_acc_map.keys()),
+                            },
+                        )
+                else:
+                    err_msg = "; ".join(account_errors) or "DSP access_token unavailable"
+                    for r in query_rooms:
+                        results[r.id] = (
+                            "check_error",
+                            "dsp_authorized",
+                            {"error": err_msg[:1000]},
+                        )
                 continue
 
             combined_items: list[dict[str, Any]] = []
-            errors: list[str] = []
+            errors: list[str] = list(account_errors)
             any_endpoint_succeeded = False
+            acc_obj_by_id: dict[int, KuaishouOAuthAccount] = {
+                acc.id: acc for acc, _tok, _advs in account_batches if acc is not None
+            }
+            auth_failed_advs_by_acc: dict[int, list[str | None]] = {}
+
+            def _tag_items(raw_list: list[dict[str, Any]], oauth_acc_id: int | None) -> None:
+                for it in raw_list:
+                    if oauth_acc_id is not None and "_oauth_account_id" not in it:
+                        it["_oauth_account_id"] = oauth_acc_id
+                    combined_items.append(it)
 
             if not own_client:
-                # Deterministic sequential path when caller passes an explicit http_client (e.g. unit tests)
-                for access_token, adv_candidates in account_batches:
+                for acc_obj, access_token, adv_candidates in account_batches:
+                    acc_id_val = acc_obj.id if acc_obj is not None else None
                     if all(
                         _match_dsp_item_for_room(r, combined_items) is not None
-                        for r in brand_rooms
+                        for r in query_rooms
                     ):
                         break
                     for adv in adv_candidates:
                         if all(
                             _match_dsp_item_for_room(r, combined_items) is not None
-                            for r in brand_rooms
+                            for r in query_rooms
                         ):
                             break
-                        items, ok, errs = _query_dsp_adv_endpoints(client, access_token, adv)
+                        items, ok, errs, auth_exp = _query_dsp_adv_endpoints_with_auth_flag(
+                            client, access_token, adv
+                        )
                         if ok:
                             any_endpoint_succeeded = True
-                        combined_items.extend(items)
+                        _tag_items(items, acc_id_val)
                         errors.extend(errs)
+                        if auth_exp and acc_id_val is not None:
+                            auth_failed_advs_by_acc.setdefault(acc_id_val, []).append(adv)
             else:
-                # Two-wave concurrent dispatch: Wave 1 targets hinted advs + each account's primary adv
                 with _CACHE_LOCK:
                     hinted_advs = {
                         _ROOM_ADV_HINT[k]
-                        for r in brand_rooms
+                        for r in query_rooms
                         for k in (
                             str(r.user_id or "").strip(),
                             str(r.kuaishou_id or "").strip(),
@@ -640,12 +727,13 @@ def probe_dsp_authorized_batch(
                         if k and k in _ROOM_ADV_HINT
                     }
 
-                wave1: list[tuple[str, str | None]] = []
-                wave2: list[tuple[str, str | None]] = []
-                seen_pairs: set[tuple[str, str | None]] = set()
-                for access_token, adv_candidates in account_batches:
+                wave1: list[tuple[int | None, str, str | None]] = []
+                wave2: list[tuple[int | None, str, str | None]] = []
+                seen_pairs: set[tuple[int | None, str, str | None]] = set()
+                for acc_obj, access_token, adv_candidates in account_batches:
+                    acc_id_val = acc_obj.id if acc_obj is not None else None
                     for idx_adv, adv in enumerate(adv_candidates):
-                        pair = (access_token, adv)
+                        pair = (acc_id_val, access_token, adv)
                         if pair in seen_pairs:
                             continue
                         seen_pairs.add(pair)
@@ -654,50 +742,94 @@ def probe_dsp_authorized_batch(
                         else:
                             wave2.append(pair)
 
+                def _run_pair(
+                    pair: tuple[int | None, str, str | None],
+                ) -> tuple[int | None, str | None, list[dict[str, Any]], bool, list[str], bool]:
+                    aid, tok, adv = pair
+                    items, ok, errs, auth_exp = _query_dsp_adv_endpoints_with_auth_flag(
+                        client, tok, adv
+                    )
+                    return aid, adv, items, ok, errs, auth_exp
+
                 if wave1:
                     with ThreadPoolExecutor(max_workers=min(12, len(wave1))) as pool:
-                        futs = [
-                            pool.submit(_query_dsp_adv_endpoints, client, tok, adv)
-                            for tok, adv in wave1
-                        ]
-                        for fut in futs:
-                            items, ok, errs = fut.result()
+                        for aid, adv, items, ok, errs, auth_exp in pool.map(_run_pair, wave1):
                             if ok:
                                 any_endpoint_succeeded = True
-                            combined_items.extend(items)
+                            _tag_items(items, aid)
                             errors.extend(errs)
+                            if auth_exp and aid is not None:
+                                auth_failed_advs_by_acc.setdefault(aid, []).append(adv)
 
                 all_matched = all(
                     _match_dsp_item_for_room(r, combined_items) is not None
-                    for r in brand_rooms
+                    for r in query_rooms
                 )
                 if not all_matched and wave2:
                     with ThreadPoolExecutor(max_workers=min(16, len(wave2))) as pool:
-                        futs = [
-                            pool.submit(_query_dsp_adv_endpoints, client, tok, adv)
-                            for tok, adv in wave2
-                        ]
-                        for fut in futs:
-                            items, ok, errs = fut.result()
+                        for aid, adv, items, ok, errs, auth_exp in pool.map(_run_pair, wave2):
                             if ok:
                                 any_endpoint_succeeded = True
-                            combined_items.extend(items)
+                            _tag_items(items, aid)
                             errors.extend(errs)
+                            if auth_exp and aid is not None:
+                                auth_failed_advs_by_acc.setdefault(aid, []).append(adv)
 
-            if not any_endpoint_succeeded:
-                err_msg = "; ".join(errors) or "DSP live query failed"
-                for r in brand_rooms:
-                    results[r.id] = (
-                        "check_error",
-                        "dsp_authorized",
-                        {"error": err_msg[:1000]},
-                    )
-                continue
+            # Inline refresh + retry on main thread if any account hit runtime auth error (e.g. 402004)
+            for aid, failed_advs in auth_failed_advs_by_acc.items():
+                acc_obj = acc_obj_by_id.get(aid)
+                if acc_obj is None:
+                    continue
+                try:
+                    refreshed_acc = refresh_oauth_account(db, acc_obj, http_client=client)
+                    fresh_tok = decrypt_str(refreshed_acc.encrypted_access_token)
+                    for adv in failed_advs:
+                        items, ok, errs, _ = _query_dsp_adv_endpoints_with_auth_flag(
+                            client, fresh_tok, adv
+                        )
+                        if ok:
+                            any_endpoint_succeeded = True
+                        _tag_items(items, aid)
+                        errors.extend(errs)
+                except Exception:
+                    if acc_obj.status == "expired":
+                        expired_acc_map[acc_obj.id] = acc_obj
 
-            for r in brand_rooms:
+            for r in query_rooms:
                 matched = _match_dsp_item_for_room(r, combined_items)
                 if matched is None:
-                    if errors:
+                    bound_acc_id = getattr(r, "oauth_account_id", None)
+                    if bound_acc_id is not None and bound_acc_id in expired_acc_map:
+                        exp_acc = expired_acc_map[bound_acc_id]
+                        _ensure_oauth_expired_alerted(db, exp_acc)
+                        results[r.id] = (
+                            "paused_auth",
+                            "dsp_authorized",
+                            {
+                                "error": f"所属授权账号「{exp_acc.account_name}」令牌已过期，已暂停监控，恢复授权后自动继续",
+                                "oauth_account_id": exp_acc.id,
+                                "oauth_account_name": exp_acc.account_name,
+                            },
+                        )
+                    elif bound_acc_id is None and expired_acc_map:
+                        for exp_acc in expired_acc_map.values():
+                            _ensure_oauth_expired_alerted(db, exp_acc)
+                        exp_names = "、".join(a.account_name for a in expired_acc_map.values())
+                        results[r.id] = (
+                            "paused_auth",
+                            "dsp_authorized",
+                            {
+                                "error": f"当前品牌存在已过期授权账号（{exp_names}），暂无法确认该直播间归属，已暂停监控，恢复授权后自动继续",
+                                "expired_account_ids": list(expired_acc_map.keys()),
+                            },
+                        )
+                    elif not any_endpoint_succeeded:
+                        results[r.id] = (
+                            "check_error",
+                            "dsp_authorized",
+                            {"error": ("; ".join(errors) or "DSP live query failed")[:1000]},
+                        )
+                    elif errors:
                         results[r.id] = (
                             "check_error",
                             "dsp_authorized",
@@ -710,6 +842,13 @@ def probe_dsp_authorized_batch(
                             {"matched": False},
                         )
                     continue
+
+                matched_oauth_acc_id = matched.get("_oauth_account_id")
+                if (
+                    matched_oauth_acc_id is not None
+                    and getattr(r, "oauth_account_id", None) != matched_oauth_acc_id
+                ):
+                    r.oauth_account_id = int(matched_oauth_acc_id)
 
                 matched_adv = matched.get("_advertiser_id")
                 if matched_adv:
@@ -811,7 +950,7 @@ def list_dsp_authorized_talents(
     brand_name_map = {
         b.id: b.name for b in db.scalars(select(Brand)).all()
     }
-    account_tasks: list[tuple[int | None, str | None, str | None, str, str]] = []
+    account_tasks: list[tuple[int | None, str | None, int | None, str | None, str, str]] = []
     monitored_brand_id: int | None = brand_id
 
     if oauth_account_id is not None:
@@ -827,7 +966,7 @@ def list_dsp_authorized_talents(
         )
         for adv_id in advs:
             account_tasks.append(
-                (acc.brand_id, brand_name_map.get(acc.brand_id) if acc.brand_id is not None else None, acc.account_name, tok, adv_id)
+                (acc.brand_id, brand_name_map.get(acc.brand_id) if acc.brand_id is not None else None, acc.id, acc.account_name, tok, adv_id)
             )
         monitored_brand_id = brand_id if brand_id is not None else acc.brand_id
     elif brand_id is not None:
@@ -849,7 +988,7 @@ def list_dsp_authorized_talents(
                     )
                     for adv_id in advs:
                         account_tasks.append(
-                            (acc.brand_id, brand_name_map.get(acc.brand_id) if acc.brand_id is not None else None, acc.account_name, tok, adv_id)
+                            (acc.brand_id, brand_name_map.get(acc.brand_id) if acc.brand_id is not None else None, acc.id, acc.account_name, tok, adv_id)
                         )
                 except Exception:
                     continue
@@ -862,7 +1001,7 @@ def list_dsp_authorized_talents(
             access_token, adv_id = get_valid_access_token(db, http_client=http_client)
             if adv_id and str(adv_id).strip():
                 account_tasks.append(
-                    (brand_id, brand_name_map.get(brand_id), None, access_token, str(adv_id).strip())
+                    (brand_id, brand_name_map.get(brand_id), None, None, access_token, str(adv_id).strip())
                 )
         monitored_brand_id = brand_id
     else:
@@ -881,7 +1020,7 @@ def list_dsp_authorized_talents(
                     )
                     for adv_id in advs:
                         account_tasks.append(
-                            (acc.brand_id, brand_name_map.get(acc.brand_id) if acc.brand_id is not None else None, acc.account_name, tok, adv_id)
+                            (acc.brand_id, brand_name_map.get(acc.brand_id) if acc.brand_id is not None else None, acc.id, acc.account_name, tok, adv_id)
                         )
                 except Exception:
                     continue
@@ -889,13 +1028,14 @@ def list_dsp_authorized_talents(
         else:
             access_token, adv_id = get_valid_access_token(db, http_client=http_client)
             if adv_id and str(adv_id).strip():
-                account_tasks.append((None, None, None, access_token, str(adv_id).strip()))
+                account_tasks.append((None, None, None, None, access_token, str(adv_id).strip()))
             monitored_brand_id = None
 
     def _query_one_advertiser(
         client: httpx.Client,
         acc_brand_id: int | None,
         acc_brand_name: str | None,
+        acc_oauth_id: int | None,
         oauth_account_name: str | None,
         access_token: str,
         adv_id: str,
@@ -939,6 +1079,7 @@ def list_dsp_authorized_talents(
                 for item in _extract_dsp_list(body):
                     entry = dict(item)
                     entry["_advertiser_id"] = str(adv_id)
+                    entry["_oauth_account_id"] = acc_oauth_id
                     entry["_oauth_account_name"] = oauth_account_name
                     entry["_brand_id"] = acc_brand_id
                     entry["_brand_name"] = acc_brand_name
@@ -953,8 +1094,8 @@ def list_dsp_authorized_talents(
 
     if account_tasks:
         if http_client is not None:
-            for b_id, b_name, acc_name, tok, adv_id in account_tasks:
-                items, ok, errs = _query_one_advertiser(http_client, b_id, b_name, acc_name, tok, adv_id)
+            for b_id, b_name, o_id, acc_name, tok, adv_id in account_tasks:
+                items, ok, errs = _query_one_advertiser(http_client, b_id, b_name, o_id, acc_name, tok, adv_id)
                 if ok:
                     any_succeeded = True
                 raw_items.extend(items)
@@ -964,8 +1105,8 @@ def list_dsp_authorized_talents(
             with httpx.Client(timeout=12.0, limits=limits) as shared_client:
                 with ThreadPoolExecutor(max_workers=16) as pool:
                     futures = [
-                        pool.submit(_query_one_advertiser, shared_client, b_id, b_name, acc_name, tok, adv_id)
-                        for b_id, b_name, acc_name, tok, adv_id in account_tasks
+                        pool.submit(_query_one_advertiser, shared_client, b_id, b_name, o_id, acc_name, tok, adv_id)
+                        for b_id, b_name, o_id, acc_name, tok, adv_id in account_tasks
                     ]
                     for fut in futures:
                         items, ok, errs = fut.result()
@@ -1056,6 +1197,7 @@ def list_dsp_authorized_talents(
                 auth_type = None
 
         adv_id_val = item.get("_advertiser_id")
+        oauth_acc_id_val = item.get("_oauth_account_id")
         oauth_acc_name = item.get("_oauth_account_name")
         item_brand_id = item.get("_brand_id")
         item_brand_name = item.get("_brand_name")
@@ -1073,6 +1215,7 @@ def list_dsp_authorized_talents(
                 "fans_count": fans_count,
                 "auth_type": auth_type,
                 "advertiser_id": adv_id_val,
+                "oauth_account_id": oauth_acc_id_val,
                 "oauth_account_name": oauth_acc_name,
                 "brand_id": item_brand_id,
                 "brand_name": item_brand_name,
@@ -1100,6 +1243,8 @@ def list_dsp_authorized_talents(
                 existing["auth_type"] = auth_type
             if adv_id_val and not existing["advertiser_id"]:
                 existing["advertiser_id"] = adv_id_val
+            if oauth_acc_id_val is not None and existing.get("oauth_account_id") is None:
+                existing["oauth_account_id"] = oauth_acc_id_val
             if item_brand_id is not None and existing["brand_id"] is None:
                 existing["brand_id"] = item_brand_id
                 existing["brand_name"] = item_brand_name
@@ -1545,6 +1690,27 @@ def apply_probe_result(
         else global_debounce
     )
 
+    if probe_result == "paused_auth":
+        # CRITICAL: Never overwrite current_status, live_started_at, pending_status, pending_count!
+        err_msg = error_detail or (detail or {}).get("error") or "授权令牌已过期，已暂停监控"
+        if room.probe_health != "paused_auth":
+            db.add(
+                LiveStatusLog(
+                    room_id=room.id,
+                    event_type="auth_paused",
+                    status=room.current_status,
+                    source_used=source_used,
+                    detail={"error": err_msg, **(detail or {})},
+                    created_at=ts_now,
+                )
+            )
+        room.probe_health = "paused_auth"
+        room.last_checked_at = ts_now
+        room.last_error = str(err_msg)[:2000]
+        db.commit()
+        db.refresh(room)
+        return room
+
     if probe_result == "check_error":
         # CRITICAL: Never overwrite current_status, live_started_at, pending_status, pending_count!
         err_msg = error_detail or (detail or {}).get("error") or "Probe error"
@@ -1567,7 +1733,7 @@ def apply_probe_result(
         return room
 
     # Probe succeeded: "live" or "offline"
-    if room.probe_health == "error":
+    if room.probe_health in ("error", "paused_auth"):
         db.add(
             LiveStatusLog(
                 room_id=room.id,
@@ -1752,6 +1918,97 @@ def check_single_room_now(
     )
 
 
+def pause_live_rooms_for_expired_oauth_account(
+    db: Session,
+    *,
+    account_id: int,
+    label: str,
+) -> int:
+    """Pause monitoring probes for active DSP rooms bound to an expired OAuth account."""
+    rooms = list(
+        db.scalars(
+            select(LiveRoom).where(
+                LiveRoom.source_type == "dsp_authorized",
+                LiveRoom.is_monitoring.is_(True),
+                LiveRoom.oauth_account_id == account_id,
+            )
+        ).all()
+    )
+    if not rooms:
+        return 0
+    ts_now = utcnow_naive()
+    err_msg = f"所属授权账号「{label}」令牌已过期，已暂停监控，恢复授权后自动继续"
+    paused_count = 0
+    for r in rooms:
+        if r.probe_health != "paused_auth":
+            db.add(
+                LiveStatusLog(
+                    room_id=r.id,
+                    event_type="auth_paused",
+                    status=r.current_status,
+                    source_used="dsp_authorized",
+                    detail={
+                        "error": err_msg,
+                        "oauth_account_id": account_id,
+                        "oauth_account_name": label,
+                    },
+                    created_at=ts_now,
+                )
+            )
+        r.probe_health = "paused_auth"
+        r.last_error = err_msg[:2000]
+        paused_count += 1
+    db.commit()
+    return paused_count
+
+
+def resume_live_rooms_for_recovered_oauth_account(
+    db: Session,
+    *,
+    account_id: int,
+    label: str,
+    brand_id: int | None = None,
+) -> list[int]:
+    """Clear paused_auth state on DSP rooms when an OAuth account recovers and return room IDs to re-probe."""
+    unbound_cond = LiveRoom.oauth_account_id.is_(None)
+    if brand_id is not None:
+        unbound_cond = unbound_cond & (LiveRoom.brand_id == brand_id)
+
+    rooms = list(
+        db.scalars(
+            select(LiveRoom).where(
+                LiveRoom.source_type == "dsp_authorized",
+                LiveRoom.is_monitoring.is_(True),
+                LiveRoom.probe_health == "paused_auth",
+                or_(LiveRoom.oauth_account_id == account_id, unbound_cond),
+            )
+        ).all()
+    )
+    if not rooms:
+        return []
+    ts_now = utcnow_naive()
+    resumed_ids: list[int] = []
+    for r in rooms:
+        r.probe_health = "ok"
+        r.last_error = None
+        db.add(
+            LiveStatusLog(
+                room_id=r.id,
+                event_type="auth_resumed",
+                status=r.current_status,
+                source_used="dsp_authorized",
+                detail={
+                    "oauth_account_id": account_id,
+                    "oauth_account_name": label,
+                },
+                created_at=ts_now,
+            )
+        )
+        resumed_ids.append(r.id)
+    db.commit()
+    return resumed_ids
+
+
 def run_live_monitor_cycle(
     db: Session,
     *,
@@ -1773,23 +2030,41 @@ def run_live_monitor_cycle(
     dsp_rooms = [r for r in rooms if r.source_type == "dsp_authorized"]
     public_rooms = [r for r in rooms if r.source_type != "dsp_authorized"]
     checked = 0
+    skipped_paused_auth = 0
 
     if dsp_rooms:
-        dsp_results = probe_dsp_authorized_batch(db, dsp_rooms, http_client=http_client)
+        expired_oauth_ids = set(
+            db.scalars(
+                select(KuaishouOAuthAccount.id).where(KuaishouOAuthAccount.status == "expired")
+            ).all()
+        )
+        active_dsp_rooms: list[LiveRoom] = []
         for r in dsp_rooms:
-            probe_result, source_used, detail = dsp_results.get(
-                r.id, ("check_error", "dsp_authorized", {"error": "Missing DSP result"})
-            )
-            apply_probe_result(
-                db,
-                r,
-                probe_result,
-                source_used=source_used,
-                detail=detail,
-                error_detail=detail.get("error"),
-                http_client=http_client,
-            )
-            checked += 1
+            if (
+                r.probe_health == "paused_auth"
+                and r.oauth_account_id is not None
+                and r.oauth_account_id in expired_oauth_ids
+            ):
+                skipped_paused_auth += 1
+                continue
+            active_dsp_rooms.append(r)
+
+        if active_dsp_rooms:
+            dsp_results = probe_dsp_authorized_batch(db, active_dsp_rooms, http_client=http_client)
+            for r in active_dsp_rooms:
+                probe_result, source_used, detail = dsp_results.get(
+                    r.id, ("check_error", "dsp_authorized", {"error": "Missing DSP result"})
+                )
+                apply_probe_result(
+                    db,
+                    r,
+                    probe_result,
+                    source_used=source_used,
+                    detail=detail,
+                    error_detail=detail.get("error"),
+                    http_client=http_client,
+                )
+                checked += 1
 
     for idx, r in enumerate(public_rooms):
         if sleep_between_rooms and idx > 0 and not r.sandbase_only:
@@ -1808,4 +2083,4 @@ def run_live_monitor_cycle(
         )
         checked += 1
 
-    return {"skipped_window": 0, "checked": checked}
+    return {"skipped_window": 0, "checked": checked, "skipped_paused_auth": skipped_paused_auth}

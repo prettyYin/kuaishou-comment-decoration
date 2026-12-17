@@ -18,6 +18,7 @@ from app.models.base import (
 
 if TYPE_CHECKING:
     from app.models.auth import Brand
+    from app.models.system import KuaishouOAuthAccount
 
 
 class FeishuNotificationGroup(Base, TimestampMixin, SoftDeleteMixin):
@@ -118,14 +119,31 @@ class LiveRoom(Base, TimestampMixin, SoftDeleteMixin):
         index=True,
         nullable=True,
     )
+    oauth_account_id: Mapped[Optional[int]] = mapped_column(
+        BigIntType,
+        ForeignKey(
+            "kuaishou_oauth_accounts.id",
+            name="fk_live_rooms_oauth_account_id",
+            ondelete="SET NULL",
+        ),
+        index=True,
+        nullable=True,
+    )
     created_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
     updated_by: Mapped[Optional[int]] = mapped_column(BigIntType, nullable=True, index=True)
 
     brand: Mapped[Optional["Brand"]] = relationship("Brand", lazy="selectin")
+    oauth_account: Mapped[Optional["KuaishouOAuthAccount"]] = relationship(
+        "KuaishouOAuthAccount", lazy="selectin"
+    )
 
     @property
     def brand_name(self) -> Optional[str]:
         return self.brand.name if self.brand is not None else None
+
+    @property
+    def oauth_account_name(self) -> Optional[str]:
+        return self.oauth_account.account_name if self.oauth_account is not None else None
 
 
 class LiveStatusLog(Base):

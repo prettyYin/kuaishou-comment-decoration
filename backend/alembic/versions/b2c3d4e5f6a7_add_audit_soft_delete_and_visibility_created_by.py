@@ -150,12 +150,14 @@ def _drop_comment_groups_unique_constraint() -> None:
         if uq.get("name") and set(uq.get("column_names") or []) == target_cols
     ]
 
+    named_set = set(named_to_drop)
     indexes = inspector.get_indexes("comment_groups")
     unique_idx_to_drop = [
         idx["name"]
         for idx in indexes
         if idx.get("unique")
         and idx.get("name")
+        and idx["name"] not in named_set
         and not idx["name"].startswith("sqlite_autoindex_")
         and set(idx.get("column_names") or []) == target_cols
     ]

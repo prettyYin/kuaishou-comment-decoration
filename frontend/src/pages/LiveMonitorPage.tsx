@@ -142,6 +142,10 @@ function getLogEventLabel(eventType: string): string {
       return "探测异常";
     case "recovered":
       return "探测恢复";
+    case "auth_paused":
+      return "授权过期暂停";
+    case "auth_resumed":
+      return "授权恢复监控";
     default:
       return eventType;
   }
@@ -647,6 +651,7 @@ export function LiveMonitorPage() {
             user_name: t.user_name,
             avatar_url: t.avatar_url || null,
             brand_id: t.brand_id ?? null,
+            oauth_account_id: t.oauth_account_id ?? null,
             advertiser_id: t.advertiser_id ?? null,
             living: t.living,
             living_status: t.living_status ?? null,
@@ -1133,11 +1138,15 @@ export function LiveMonitorPage() {
                         className={
                           isLive
                             ? "text-[var(--tone-emerald-text)] font-medium"
+                            : room.probe_health === "paused_auth"
+                            ? "text-[var(--tone-rose-text)] font-medium"
                             : "text-[var(--text-main)]"
                         }
                       >
                         {isLive
                           ? formatDuration(liveDuration)
+                          : room.probe_health === "paused_auth"
+                          ? "授权过期 已暂停监控"
                           : room.is_monitoring
                           ? "监控中"
                           : "已暂停"}
@@ -1145,11 +1154,17 @@ export function LiveMonitorPage() {
                     </div>
                   </div>
 
-                  {room.last_error && room.probe_health === "error" && (
+                  {room.last_error && (room.probe_health === "error" || room.probe_health === "paused_auth") && (
                     <TruncatedText
                       as="div"
-                      text={`最近探测异常：${room.last_error}`}
-                      className="text-[11px] border badge-amber rounded-lg px-2.5 py-1.5"
+                      text={
+                        room.probe_health === "paused_auth"
+                          ? `授权提示：${room.last_error}`
+                          : `最近探测异常：${room.last_error}`
+                      }
+                      className={`text-[11px] border rounded-lg px-2.5 py-1.5 ${
+                        room.probe_health === "paused_auth" ? "badge-rose" : "badge-amber"
+                      }`}
                     />
                   )}
 
@@ -1687,8 +1702,10 @@ export function LiveMonitorPage() {
                           ? "text-[var(--tone-emerald-text)]"
                           : log.event_type === "live_end"
                           ? "text-[var(--tone-amber-text)]"
-                          : log.event_type === "check_error"
+                          : log.event_type === "check_error" || log.event_type === "auth_paused"
                           ? "text-[var(--tone-rose-text)]"
+                          : log.event_type === "auth_resumed"
+                          ? "text-[var(--tone-emerald-text)]"
                           : "text-[var(--tone-sky-text)]"
                       }`}
                     >

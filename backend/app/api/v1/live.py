@@ -133,7 +133,10 @@ def list_live_rooms(
     db: Session = Depends(get_db),
 ) -> list[LiveRoomOut]:
     allowed_brand_ids = resolve_list_brand_filter(current_user, brand_id)
-    stmt = select(LiveRoom).options(selectinload(LiveRoom.brand))
+    stmt = select(LiveRoom).options(
+        selectinload(LiveRoom.brand),
+        selectinload(LiveRoom.oauth_account),
+    )
     if allowed_brand_ids is not None:
         stmt = stmt.where(LiveRoom.brand_id.in_(allowed_brand_ids))
     rooms = db.scalars(stmt.order_by(LiveRoom.id.desc())).all()
@@ -397,6 +400,7 @@ def batch_import_dsp_rooms(
             debounce_threshold=body.debounce_threshold,
             is_monitoring=body.is_monitoring,
             brand_id=room_brand_id,
+            oauth_account_id=item.oauth_account_id,
             current_status=initial_status,
             probe_health="ok",
             live_started_at=live_started_at,
@@ -487,7 +491,7 @@ def check_all_live_rooms(
             detail=detail,
             error_detail=detail.get("error") if isinstance(detail, dict) else None,
         )
-        if probe_result == "check_error":
+        if probe_result in ("check_error", "paused_auth"):
             error_count += 1
         elif updated.current_status == "live":
             live_count += 1
@@ -507,7 +511,7 @@ def check_all_live_rooms(
             detail=detail,
             error_detail=detail.get("error") if isinstance(detail, dict) else None,
         )
-        if probe_result == "check_error":
+        if probe_result in ("check_error", "paused_auth"):
             error_count += 1
         elif updated.current_status == "live":
             live_count += 1

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -11,9 +12,12 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.core.crypto import decrypt_str
 from app.models.base import utcnow_naive
 from app.models.live import FeishuNotificationGroup, FeishuSendLog, FeishuWebhook
+
+logger = logging.getLogger(__name__)
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
 
@@ -148,27 +152,38 @@ def send_to_webhook(
     )
 
     own_client = http_client is None
-    client = http_client or httpx.Client(timeout=15.0)
+    client: httpx.Client | None = None
     success = False
     response_text = ""
-    try:
-        resp = client.post(webhook_url, json=payload)
-        response_text = resp.text[:2000]
-        if resp.status_code < 400:
-            try:
-                body = resp.json()
-                code = body.get("code")
-                status_code = body.get("StatusCode")
-                if code == 0 or status_code == 0 or (code is None and status_code is None):
+    if not settings.FEISHU_PUSH_ENABLED:
+        logger.info(
+            "[FEISHU_DRY_RUN] FEISHU_PUSH_ENABLED=false, skipped Feishu push (group_id=%s, webhook_id=%s, event_type=%s)",
+            webhook.group_id,
+            webhook.id,
+            event_type,
+        )
+        success = True
+        response_text = "[DRY_RUN] FEISHU_PUSH_ENABLED=false，已拦截真实推送"
+    else:
+        client = http_client or httpx.Client(timeout=15.0)
+        try:
+            resp = client.post(webhook_url, json=payload)
+            response_text = resp.text[:2000]
+            if resp.status_code < 400:
+                try:
+                    body = resp.json()
+                    code = body.get("code")
+                    status_code = body.get("StatusCode")
+                    if code == 0 or status_code == 0 or (code is None and status_code is None):
+                        success = True
+                except Exception:
                     success = True
-            except Exception:
-                success = True
-    except Exception as exc:
-        response_text = str(exc)[:2000]
-        success = False
-    finally:
-        if own_client:
-            client.close()
+        except Exception as exc:
+            response_text = str(exc)[:2000]
+            success = False
+        finally:
+            if own_client and client is not None:
+                client.close()
 
     # Redact sign before persisting send log
     log_payload = dict(payload)
@@ -238,27 +253,38 @@ def send_group_text_notification(
             payload["sign"] = compute_feishu_sign(ts, secret.strip())
 
         own_client = http_client is None
-        client = http_client or httpx.Client(timeout=15.0)
+        client: httpx.Client | None = None
         success = False
         response_text = ""
-        try:
-            resp = client.post(webhook_url, json=payload)
-            response_text = resp.text[:2000]
-            if resp.status_code < 400:
-                try:
-                    body = resp.json()
-                    code = body.get("code")
-                    status_code = body.get("StatusCode")
-                    if code == 0 or status_code == 0 or (code is None and status_code is None):
+        if not settings.FEISHU_PUSH_ENABLED:
+            logger.info(
+                "[FEISHU_DRY_RUN] FEISHU_PUSH_ENABLED=false, skipped Feishu group text push (group_id=%s, webhook_id=%s, event_type=%s)",
+                webhook.group_id,
+                webhook.id,
+                event_type,
+            )
+            success = True
+            response_text = "[DRY_RUN] FEISHU_PUSH_ENABLED=false，已拦截真实推送"
+        else:
+            client = http_client or httpx.Client(timeout=15.0)
+            try:
+                resp = client.post(webhook_url, json=payload)
+                response_text = resp.text[:2000]
+                if resp.status_code < 400:
+                    try:
+                        body = resp.json()
+                        code = body.get("code")
+                        status_code = body.get("StatusCode")
+                        if code == 0 or status_code == 0 or (code is None and status_code is None):
+                            success = True
+                    except Exception:
                         success = True
-                except Exception:
-                    success = True
-        except Exception as exc:
-            response_text = str(exc)[:2000]
-            success = False
-        finally:
-            if own_client:
-                client.close()
+            except Exception as exc:
+                response_text = str(exc)[:2000]
+                success = False
+            finally:
+                if own_client and client is not None:
+                    client.close()
 
         log_payload = dict(payload)
         if "sign" in log_payload:

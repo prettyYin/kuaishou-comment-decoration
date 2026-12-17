@@ -946,14 +946,22 @@ def fetch_video_like_count_from_short_url(
     own_client = http_client is None
     client = http_client or httpx.Client(timeout=12.0)
     try:
-        resp = client.get(url, headers=MOBILE_LIKE_FETCH_HEADERS, follow_redirects=True)
-        if resp.status_code >= 400:
-            return None
-        match = re.search(r'"likeCount"\s*:\s*(\d+)', resp.text)
-        if match:
-            return max(0, int(match.group(1)))
-    except Exception as exc:
-        logger.debug("Failed to fetch likeCount from %s: %s", url, exc)
+        for attempt in range(2):
+            try:
+                resp = client.get(url, headers=MOBILE_LIKE_FETCH_HEADERS, follow_redirects=True)
+                if resp.status_code < 400:
+                    match = re.search(r'"likeCount"\s*:\s*(\d+)', resp.text)
+                    if match:
+                        return max(0, int(match.group(1)))
+            except Exception as exc:
+                logger.debug(
+                    "Failed to fetch likeCount from %s (attempt %d): %s",
+                    url,
+                    attempt + 1,
+                    exc,
+                )
+            if attempt == 0 and own_client:
+                time.sleep(0.5)
     finally:
         if own_client:
             client.close()
@@ -1726,8 +1734,6 @@ def sync_yunyeka_orders(
                     )
                 cur_likes = like_cache[surl]
                 if cur_likes is not None:
-                    if int(ord_item.order_start_num or 0) == 0 and int(ord_item.order_end_num or 0) == 0:
-                        ord_item.order_start_num = cur_likes
                     ord_item.order_end_num = max(int(ord_item.order_end_num or 0), cur_likes)
 
             landed = max(0, int(ord_item.order_end_num or 0) - int(ord_item.order_start_num or 0))

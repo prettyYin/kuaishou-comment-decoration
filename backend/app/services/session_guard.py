@@ -53,7 +53,7 @@ _AUTH_EXPIRED_PHRASES = (
 _ACCOUNT_KIND_META: dict[str, tuple[str, str]] = {
     "kuaishou_dsp_web": ("磁力金牛网页后台账号", "素材打「已包装」标签、同步个人主页"),
     "creator_account": ("快手创作者账号", "视频可见性删除"),
-    "kuaishou_oauth": ("磁力引擎开放平台 OAuth", "查评论、自动回评、查点赞与视频库拉取"),
+    "kuaishou_oauth": ("磁力引擎开放平台 OAuth", "直播间开/下播监控、查评论、自动回评、查点赞与视频库拉取"),
 }
 
 
@@ -273,6 +273,15 @@ def handle_account_expired(
     state = _load_alert_state(db)
     prev = state.get(state_key) or {}
     if prev.get("alerted") is True:
+        if account_kind == "kuaishou_oauth":
+            try:
+                from app.services.live_monitor import pause_live_rooms_for_expired_oauth_account
+
+                pause_live_rooms_for_expired_oauth_account(
+                    db, account_id=account_id, label=label
+                )
+            except Exception:
+                pass
         return False
 
     now = utcnow_naive()
@@ -326,6 +335,16 @@ def handle_account_expired(
                     "account_id": account_id,
                     "label": label,
                 },
+            )
+        except Exception:
+            pass
+
+    if account_kind == "kuaishou_oauth":
+        try:
+            from app.services.live_monitor import pause_live_rooms_for_expired_oauth_account
+
+            pause_live_rooms_for_expired_oauth_account(
+                db, account_id=account_id, label=label
             )
         except Exception:
             pass
@@ -529,6 +548,26 @@ def handle_account_recovered(
                 )
             except Exception:
                 pass
+
+    if account_kind == "kuaishou_oauth":
+        try:
+            from app.jobs.live_job import schedule_live_rooms_auth_recovery_probe
+            from app.services.live_monitor import resume_live_rooms_for_recovered_oauth_account
+
+            resumed_ids = resume_live_rooms_for_recovered_oauth_account(
+                db,
+                account_id=account_id,
+                label=label,
+                brand_id=brand_id,
+            )
+            if resumed_ids:
+                schedule_live_rooms_auth_recovery_probe(
+                    resumed_ids,
+                    account_id=account_id,
+                    delay_sec=2,
+                )
+        except Exception:
+            pass
 
     return notify_creators_of_pending_recovery(
         db,

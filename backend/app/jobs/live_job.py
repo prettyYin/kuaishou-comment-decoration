@@ -6,7 +6,12 @@ from datetime import datetime, timedelta, timezone
 from app.core.scheduler import scheduler
 from app.database import SessionLocal, get_active
 from app.models.live import LiveRoom
-from app.services.live_monitor import check_single_room_now, run_live_monitor_cycle
+from app.services.live_monitor import (
+    apply_probe_result,
+    check_single_room_now,
+    probe_dsp_authorized_batch,
+    run_live_monitor_cycle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,5 +60,70 @@ def schedule_live_room_recheck(room_id: int, delay_sec: int) -> bool:
         name=f"直播间 #{room_id} 防抖快速复核",
         replace_existing=True,
         misfire_grace_time=30,
+    )
+    return True
+
+
+def run_live_rooms_auth_recovery_probe_job(room_ids: list[int]) -> None:
+    if not room_ids:
+        return
+    db = SessionLocal()
+    try:
+        rooms = list(
+            db.query(LiveRoom)
+            .filter(
+                LiveRoom.id.in_(room_ids),
+                LiveRoom.deleted_at.is_(None),
+                LiveRoom.is_monitoring.is_(True),
+                LiveRoom.source_type == "dsp_authorized",
+            )
+            .all()
+        )
+        if not rooms:
+            return
+        dsp_results = probe_dsp_authorized_batch(db, rooms)
+        for r in rooms:
+            probe_result, source_used, detail = dsp_results.get(
+                r.id, ("check_error", "dsp_authorized", {"error": "Missing DSP result"})
+            )
+            apply_probe_result(
+                db,
+                r,
+                probe_result,
+                source_used=source_used,
+                detail=detail,
+                error_detail=detail.get("error") if isinstance(detail, dict) else None,
+            )
+    except Exception:
+        db.rollback()
+        logger.exception("Live rooms auth recovery probe failed for room_ids=%s", room_ids)
+    finally:
+        db.close()
+
+
+def schedule_live_rooms_auth_recovery_probe(
+    room_ids: list[int],
+    *,
+    account_id: int | None = None,
+    delay_sec: int = 2,
+) -> bool:
+    if not room_ids or not scheduler.running:
+        return False
+    delay = max(1, int(delay_sec))
+    run_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+    job_id = (
+        f"live_auth_recovery_acc_{account_id}"
+        if account_id is not None
+        else f"live_auth_recovery_{min(room_ids)}"
+    )
+    scheduler.add_job(
+        run_live_rooms_auth_recovery_probe_job,
+        trigger="date",
+        run_date=run_at,
+        args=[list(dict.fromkeys(room_ids))],
+        id=job_id,
+        name=f"授权恢复后直播间批量复核 ({len(room_ids)} 间)",
+        replace_existing=True,
+        misfire_grace_time=60,
     )
     return True

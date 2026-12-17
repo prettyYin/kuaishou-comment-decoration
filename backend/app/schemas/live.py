@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 LiveInputType = Literal["kuaishou_id", "profile_url", "live_url"]
 LiveSourceType = Literal["dsp_authorized", "public_web"]
 LiveRoomStatus = Literal["live", "offline", "unknown"]
-ProbeHealth = Literal["ok", "error"]
+ProbeHealth = Literal["ok", "error", "paused_auth"]
 LiveNotifyEvents = Literal["both", "live_start", "live_end"]
 
 
@@ -59,6 +59,8 @@ class FeishuGroupOut(BaseModel):
     is_active: bool
     brand_id: Optional[int] = None
     brand_name: Optional[str] = None
+    oauth_account_id: Optional[int] = None
+    oauth_account_name: Optional[str] = None
     webhooks: list[FeishuWebhookOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -119,6 +121,8 @@ class LiveRoomOut(BaseModel):
     notify_events: str = "both"
     brand_id: Optional[int] = None
     brand_name: Optional[str] = None
+    oauth_account_id: Optional[int] = None
+    oauth_account_name: Optional[str] = None
     is_monitoring: bool
     debounce_threshold: Optional[int] = None
     current_status: str
@@ -154,9 +158,12 @@ class DspAuthorizedTalentOut(BaseModel):
     fans_count: Optional[int] = None
     auth_type: Optional[int] = None
     advertiser_id: Optional[str] = None
+    oauth_account_id: Optional[int] = None
     oauth_account_name: Optional[str] = None
     brand_id: Optional[int] = None
     brand_name: Optional[str] = None
+    oauth_account_id: Optional[int] = None
+    oauth_account_name: Optional[str] = None
     already_monitored: bool = False
 
 
@@ -165,6 +172,7 @@ class DspTalentImportItem(BaseModel):
     user_name: str = Field(min_length=1, max_length=128)
     avatar_url: Optional[str] = Field(default=None, max_length=500)
     brand_id: Optional[int] = None
+    oauth_account_id: Optional[int] = None
     advertiser_id: Optional[str] = Field(default=None, max_length=64)
     living: Optional[bool] = None
     living_status: Optional[int] = None

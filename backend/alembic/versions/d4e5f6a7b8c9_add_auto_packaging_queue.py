@@ -61,6 +61,8 @@ def upgrade() -> None:
                 ondelete="CASCADE",
             ),
             sa.PrimaryKeyConstraint("id"),
+            mysql_charset="utf8mb4",
+            mysql_collate="utf8mb4_unicode_ci",
         )
         op.create_index(
             "ix_auto_packaging_queue_items_rule_id",

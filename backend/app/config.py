@@ -129,6 +129,8 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000,http://localhost:3000"
 
     SCHEDULER_ENABLED: bool = True
+    SCHEDULER_DISABLED_JOBS: str = ""
+    FEISHU_PUSH_ENABLED: bool = True
 
     SANDBASE_BASE_URL: str = "https://api.sandbase.ai"
     SANDBASE_PROXY_URL: str = ""
@@ -145,6 +147,14 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.CORS_ORIGINS.split(",") if item.strip()]
+
+    @property
+    def scheduler_disabled_job_set(self) -> set[str]:
+        return {
+            item.strip()
+            for item in self.SCHEDULER_DISABLED_JOBS.split(",")
+            if item.strip()
+        }
 
     @property
     def upload_path(self) -> Path:
