@@ -270,8 +270,16 @@ export function Layout() {
               <Compass className="w-4 h-4 text-[var(--accent-3)]" />
             </button>
           )}
-          <AnnouncementBell />
-          <NotificationBell />
+          {!isPureViewer ? (
+            <>
+              <AnnouncementBell />
+              <NotificationBell />
+            </>
+          ) : (
+            <span className="px-2 py-1 rounded-full text-[10px] font-medium border badge-amber">
+              演示访客 · 只读
+            </span>
+          )}
           <UserProfileMenu />
           <ThemeSwitcher variant="compact" />
           <button
@@ -333,8 +341,16 @@ export function Layout() {
               <span>新手引导</span>
             </button>
           )}
-          <AnnouncementBell />
-          <NotificationBell />
+          {!isPureViewer ? (
+            <>
+              <AnnouncementBell />
+              <NotificationBell />
+            </>
+          ) : (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium border badge-amber">
+              演示访客 · 只读
+            </span>
+          )}
           <UserProfileMenu />
         </div>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">

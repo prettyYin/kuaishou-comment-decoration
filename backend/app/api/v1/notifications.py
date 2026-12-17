@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, is_admin_or_super
+from app.api.deps import assert_not_pure_viewer, get_current_user, get_db, is_admin_or_super
 from app.models.auth import User
 from app.models.base import utcnow_naive
 from app.models.notification import InAppNotification
@@ -37,6 +37,7 @@ def list_notifications(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InAppNotificationListResponse:
+    assert_not_pure_viewer(current_user, "访客账号无权查看站内通知")
     vis = _visibility_filter(current_user)
     stmt = select(InAppNotification)
     count_stmt = select(func.count(InAppNotification.id))
@@ -93,6 +94,7 @@ def get_unread_notification_count(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UnreadCountResponse:
+    assert_not_pure_viewer(current_user, "访客账号无权查看站内通知")
     vis = _visibility_filter(current_user)
     stmt = select(func.count(InAppNotification.id)).where(
         InAppNotification.is_read.is_(False)
@@ -108,6 +110,7 @@ def mark_notification_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InAppNotificationOut:
+    assert_not_pure_viewer(current_user, "访客账号无权操作站内通知")
     vis = _visibility_filter(current_user)
     stmt = select(InAppNotification).where(InAppNotification.id == notification_id)
     if vis is not None:
@@ -128,6 +131,7 @@ def mark_all_notifications_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MessageResponse:
+    assert_not_pure_viewer(current_user, "访客账号无权操作站内通知")
     vis = _visibility_filter(current_user)
     stmt = (
         update(InAppNotification)

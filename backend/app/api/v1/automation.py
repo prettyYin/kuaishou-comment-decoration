@@ -15,6 +15,7 @@ from app.api.deps import (
     can_view_all_materials,
     get_db,
     require_permissions,
+    apply_brand_scope,
     resolve_list_brand_filter,
 )
 from app.models.auth import Brand, BrandSpu, User
@@ -262,15 +263,13 @@ def list_auto_rules(
     current_user: User = Depends(require_permissions("automation:read")),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[AutoPackagingRuleOut]:
-    allowed_brands = resolve_list_brand_filter(current_user, brand_id)
     stmt = select(AutoPackagingRule)
     count_stmt = select(func.count(AutoPackagingRule.id))
     if not can_view_all_materials(current_user):
         stmt = stmt.where(AutoPackagingRule.created_by == current_user.id)
         count_stmt = count_stmt.where(AutoPackagingRule.created_by == current_user.id)
-    if allowed_brands is not None:
-        stmt = stmt.where(AutoPackagingRule.brand_id.in_(allowed_brands))
-        count_stmt = count_stmt.where(AutoPackagingRule.brand_id.in_(allowed_brands))
+    stmt = apply_brand_scope(stmt, AutoPackagingRule.brand_id, current_user, brand_id, db)
+    count_stmt = apply_brand_scope(count_stmt, AutoPackagingRule.brand_id, current_user, brand_id, db)
     if enabled is not None:
         stmt = stmt.where(AutoPackagingRule.enabled.is_(enabled))
         count_stmt = count_stmt.where(AutoPackagingRule.enabled.is_(enabled))

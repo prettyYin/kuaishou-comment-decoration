@@ -6,9 +6,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    DEMO_BRAND_CODE,
     get_current_user,
     get_db,
     get_user_brand_ids,
+    is_pure_viewer,
     is_super_admin,
     require_any_permission,
     require_permissions,
@@ -44,11 +46,15 @@ def get_brand_tree(
     db: Session = Depends(get_db),
 ) -> list[BrandTreeOut]:
     brand_stmt = select(Brand).where(Brand.is_active.is_(True))
-    if not is_super_admin(current_user):
+    if is_pure_viewer(current_user):
+        brand_stmt = brand_stmt.where(Brand.code == DEMO_BRAND_CODE)
+    elif not is_super_admin(current_user):
         allowed = get_user_brand_ids(current_user)
         if not allowed:
             return []
-        brand_stmt = brand_stmt.where(Brand.id.in_(allowed))
+        brand_stmt = brand_stmt.where(Brand.id.in_(allowed), Brand.code != DEMO_BRAND_CODE)
+    else:
+        brand_stmt = brand_stmt.where(Brand.code != DEMO_BRAND_CODE)
 
     brands = list(
         db.scalars(brand_stmt.order_by(Brand.sort_order.asc(), Brand.id.asc())).all()
@@ -78,7 +84,7 @@ def get_brand_tree(
 
 @router.get("", response_model=list[BrandOut])
 def list_brands(
-    _: User = Depends(
+    current_user: User = Depends(
         require_any_permission(
             "brand:read",
             "rbac:read",
@@ -88,9 +94,12 @@ def list_brands(
     ),
     db: Session = Depends(get_db),
 ) -> list[BrandOut]:
-    rows = db.scalars(
-        select(Brand).order_by(Brand.sort_order.asc(), Brand.id.asc())
-    ).all()
+    stmt = select(Brand)
+    if is_pure_viewer(current_user):
+        stmt = stmt.where(Brand.code == DEMO_BRAND_CODE)
+    else:
+        stmt = stmt.where(Brand.code != DEMO_BRAND_CODE)
+    rows = db.scalars(stmt.order_by(Brand.sort_order.asc(), Brand.id.asc())).all()
     return [BrandOut.model_validate(b) for b in rows]
 
 

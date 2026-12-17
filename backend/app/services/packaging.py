@@ -1719,6 +1719,13 @@ def sync_yunyeka_orders(
     if exclude_order_ids:
         stmt = stmt.where(PackagingOrder.id.notin_(exclude_order_ids))
 
+    from sqlalchemy import or_
+    from app.core.rbac import get_demo_brand_ids
+
+    demo_ids = get_demo_brand_ids(db)
+    if demo_ids:
+        stmt = stmt.where(or_(PackagingOrder.brand_id.is_(None), PackagingOrder.brand_id.notin_(demo_ids)))
+
     active_orders = list(db.scalars(stmt).all())
     if not active_orders:
         return {"polled": 0, "completed": 0, "updated": 0}

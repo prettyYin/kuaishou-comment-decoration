@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.auth import Brand, User
+
+DEMO_BRAND_CODE = "demo_showcase"
 
 # Canonical fine-grained CRUD permission definitions across all 11 modules
 PERMISSION_DEFINITIONS: list[tuple[str, str, str]] = [
@@ -247,7 +249,7 @@ PRESET_ROLES: dict[str, dict[str, object]] = {
             "automation:read",
             "comment:read",
             "visibility:read",
-            "announcement:read",
+            "brand:read",
         ],
     },
 }
@@ -283,16 +285,53 @@ def is_admin_or_super(user: User) -> bool:
     return bool({"super_admin", "admin"} & {r.code for r in user.roles})
 
 
+def is_pure_viewer(user: User) -> bool:
+    roles = get_user_role_codes(user)
+    return bool(roles) and all(r == "viewer" for r in roles)
+
+
+def assert_not_pure_viewer(
+    user: User,
+    detail: str = "访客账号为只读演示账号，不允许执行此操作",
+) -> None:
+    if is_pure_viewer(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
+        )
+
+
+def get_demo_brand_ids(db: Session) -> list[int]:
+    return [
+        int(bid)
+        for bid in db.scalars(
+            select(Brand.id).where(Brand.code == DEMO_BRAND_CODE)
+        ).all()
+    ]
+
+
 def can_view_all_materials(user: User) -> bool:
-    return is_super_admin(user) or user_has_permissions(user, ("material:read_all",))
+    return (
+        is_super_admin(user)
+        or is_pure_viewer(user)
+        or user_has_permissions(user, ("material:read_all",))
+    )
 
 
 def can_view_all_comments(user: User) -> bool:
-    return is_super_admin(user) or user_has_permissions(user, ("comment:read_all",))
+    return (
+        is_super_admin(user)
+        or is_pure_viewer(user)
+        or user_has_permissions(user, ("comment:read_all",))
+    )
 
 
 def can_view_all_visibility_logs(user: User) -> bool:
-    return is_super_admin(user) or user_has_permissions(user, ("visibility:read_all",))
+    return (
+        is_super_admin(user)
+        or is_pure_viewer(user)
+        or user_has_permissions(user, ("visibility:read_all",))
+    )
 
 
 def assert_comment_group_access(user: User, owner_id: int | None) -> None:
@@ -316,7 +355,54 @@ def assert_owner_access(user: User, owner_id: int | None) -> None:
 
 
 def get_user_brand_ids(user: User) -> list[int]:
-    return sorted({b.id for b in user.brands})
+    if is_pure_viewer(user):
+        cached_demo_ids = getattr(user, "_demo_brand_ids", None)
+        if cached_demo_ids is not None:
+            return sorted({int(x) for x in cached_demo_ids})
+        return sorted({b.id for b in user.brands if b.code == DEMO_BRAND_CODE})
+    return sorted({b.id for b in user.brands if b.code != DEMO_BRAND_CODE})
+
+
+def apply_brand_scope(
+    stmt,
+    brand_col,
+    user: User,
+    requested_brand_id: int | None,
+    db: Session,
+):
+    """Enforce strict bidirectional isolation between pure viewers and real business data."""
+    demo_ids = get_demo_brand_ids(db)
+    if is_pure_viewer(user):
+        if not demo_ids:
+            return stmt.where(brand_col == -1)
+        if requested_brand_id is not None and requested_brand_id not in demo_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="无权访问该品牌数据",
+            )
+        target_ids = [requested_brand_id] if requested_brand_id is not None else demo_ids
+        return stmt.where(brand_col.in_(target_ids))
+
+    if is_super_admin(user):
+        if requested_brand_id is not None:
+            if requested_brand_id in demo_ids:
+                return stmt.where(brand_col == -1)
+            return stmt.where(brand_col == requested_brand_id)
+        if demo_ids:
+            return stmt.where(or_(brand_col.is_(None), brand_col.notin_(demo_ids)))
+        return stmt
+
+    allowed = get_user_brand_ids(user)
+    if requested_brand_id is not None:
+        if requested_brand_id not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="无权访问该品牌数据",
+            )
+        return stmt.where(brand_col == requested_brand_id)
+    if not allowed:
+        return stmt.where(brand_col == -1)
+    return stmt.where(brand_col.in_(allowed))
 
 
 def resolve_list_brand_filter(
@@ -361,11 +447,15 @@ def resolve_target_brand_id(
     if is_super_admin(user):
         brand = db.scalar(
             select(Brand)
-            .where(Brand.is_active.is_(True))
+            .where(Brand.is_active.is_(True), Brand.code != DEMO_BRAND_CODE)
             .order_by(Brand.sort_order.asc(), Brand.id.asc())
         )
         if brand is None:
-            brand = db.scalar(select(Brand).order_by(Brand.sort_order.asc(), Brand.id.asc()))
+            brand = db.scalar(
+                select(Brand)
+                .where(Brand.code != DEMO_BRAND_CODE)
+                .order_by(Brand.sort_order.asc(), Brand.id.asc())
+            )
         if brand is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

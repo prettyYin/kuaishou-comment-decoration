@@ -19,7 +19,16 @@ def run_session_keepalive_job() -> None:
     """12-hour keepalive & liveness probe for creator, DSP web, and OAuth accounts."""
     db = SessionLocal()
     try:
-        creator_accounts = list(db.scalars(select(CreatorAccount)).all())
+        from sqlalchemy import or_
+        from app.core.rbac import get_demo_brand_ids
+
+        demo_ids = get_demo_brand_ids(db)
+        creator_stmt = select(CreatorAccount)
+        if demo_ids:
+            creator_stmt = creator_stmt.where(
+                or_(CreatorAccount.brand_id.is_(None), CreatorAccount.brand_id.notin_(demo_ids))
+            )
+        creator_accounts = list(db.scalars(creator_stmt).all())
         for acc in creator_accounts:
             try:
                 check_creator_account_liveness(db, acc, notify_on_change=True)

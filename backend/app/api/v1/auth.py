@@ -8,9 +8,16 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_user, get_current_user_with_query_token, get_db
+from app.api.deps import (
+    assert_not_pure_viewer,
+    get_current_user,
+    get_current_user_with_query_token,
+    get_db,
+    get_demo_brand_ids,
+    is_pure_viewer,
+)
 from app.config import settings
-from app.core.rbac import get_user_permissions, get_user_role_codes
+from app.core.rbac import DEMO_BRAND_CODE, get_user_permissions, get_user_role_codes
 from app.core.security import (
     create_access_token,
     evaluate_password_strength,
@@ -54,7 +61,13 @@ def _safe_delete_avatar(avatar_path: str | None) -> None:
 
 
 def build_user_profile(user: User) -> UserProfile:
-    sorted_brands = sorted(user.brands, key=lambda b: (b.sort_order, b.id))
+    pure_viewer = is_pure_viewer(user)
+    if pure_viewer:
+        sorted_brands = [b for b in sorted(user.brands, key=lambda b: (b.sort_order, b.id)) if b.code == DEMO_BRAND_CODE]
+        brand_ids = sorted({int(x) for x in (getattr(user, "_demo_brand_ids", None) or [b.id for b in sorted_brands])})
+    else:
+        sorted_brands = [b for b in sorted(user.brands, key=lambda b: (b.sort_order, b.id)) if b.code != DEMO_BRAND_CODE]
+        brand_ids = sorted({b.id for b in sorted_brands})
     avatar_url = f"/api/v1/auth/avatars/{user.avatar_path}" if user.avatar_path else None
     return UserProfile(
         id=user.id,
@@ -63,12 +76,12 @@ def build_user_profile(user: User) -> UserProfile:
         avatar_path=user.avatar_path,
         avatar_url=avatar_url,
         is_active=user.is_active,
-        must_change_password=user.must_change_password,
+        must_change_password=False if pure_viewer else user.must_change_password,
         is_deleted=user.is_deleted,
         roles=get_user_role_codes(user),
         role_ids=sorted(r.id for r in user.roles),
         permissions=get_user_permissions(user),
-        brand_ids=sorted({b.id for b in user.brands}),
+        brand_ids=brand_ids,
         brands=[BrandBrief.model_validate(b) for b in sorted_brands],
         last_login_at=user.last_login_at,
         created_at=user.created_at,
@@ -104,6 +117,8 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
     user.last_login_at = utcnow_naive()
     db.commit()
     db.refresh(user)
+    if is_pure_viewer(user):
+        setattr(user, "_demo_brand_ids", get_demo_brand_ids(db))
 
     role_codes = get_user_role_codes(user)
     token, expires_at = create_access_token(
@@ -125,6 +140,7 @@ def change_password(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserProfile:
+    assert_not_pure_viewer(current_user, "访客账号为只读演示账号，不允许修改密码")
     if not current_user.must_change_password:
         if not payload.old_password or not verify_password(
             payload.old_password, current_user.password_hash
@@ -171,6 +187,7 @@ def update_me(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserProfile:
+    assert_not_pure_viewer(current_user, "访客账号为只读演示账号，不允许修改个人资料")
     cleaned_name = payload.display_name.strip()
     if not cleaned_name:
         raise HTTPException(
@@ -190,6 +207,7 @@ async def upload_my_avatar(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserProfile:
+    assert_not_pure_viewer(current_user, "访客账号为只读演示账号，不允许上传头像")
     raw_name = (file.filename or "").strip()
     ext = Path(raw_name).suffix.lower()
     if ext not in AVATAR_ALLOWED_EXTS:
@@ -233,6 +251,7 @@ def delete_my_avatar(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserProfile:
+    assert_not_pure_viewer(current_user, "访客账号为只读演示账号，不允许删除头像")
     old_avatar = current_user.avatar_path
     current_user.avatar_path = None
     current_user.updated_by = current_user.id
@@ -261,6 +280,7 @@ def dismiss_password_reset(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserProfile:
+    assert_not_pure_viewer(current_user)
     if current_user.must_change_password:
         current_user.must_change_password = False
         db.commit()

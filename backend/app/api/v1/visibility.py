@@ -12,6 +12,7 @@ from app.api.deps import (
     is_super_admin,
     require_any_permission,
     require_permissions,
+    apply_brand_scope,
     resolve_list_brand_filter,
     resolve_target_brand_id,
 )
@@ -67,10 +68,8 @@ def list_creator_accounts(
     current_user: User = Depends(require_any_permission("visibility:read", "sys_creator:read")),
     db: Session = Depends(get_db),
 ) -> list[CreatorAccountOut]:
-    allowed_brand_ids = resolve_list_brand_filter(current_user, brand_id)
     stmt = select(CreatorAccount)
-    if allowed_brand_ids is not None:
-        stmt = stmt.where(CreatorAccount.brand_id.in_(allowed_brand_ids))
+    stmt = apply_brand_scope(stmt, CreatorAccount.brand_id, current_user, brand_id, db)
     rows = db.scalars(stmt.order_by(CreatorAccount.id.desc())).all()
     return [CreatorAccountOut.model_validate(serialize_creator_account(a)) for a in rows]
 
@@ -360,16 +359,14 @@ def list_visibility_logs(
     current_user: User = Depends(require_permissions("visibility:read")),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[VisibilityLogOut]:
-    allowed_brand_ids = resolve_list_brand_filter(current_user, brand_id)
     stmt = select(VisibilityLog)
     count_stmt = select(func.count(VisibilityLog.id))
     if not can_view_all_visibility_logs(current_user):
         owner_filter = func.coalesce(VisibilityLog.created_by, VisibilityLog.operator_id) == current_user.id
         stmt = stmt.where(owner_filter)
         count_stmt = count_stmt.where(owner_filter)
-    if allowed_brand_ids is not None:
-        stmt = stmt.where(VisibilityLog.brand_id.in_(allowed_brand_ids))
-        count_stmt = count_stmt.where(VisibilityLog.brand_id.in_(allowed_brand_ids))
+    stmt = apply_brand_scope(stmt, VisibilityLog.brand_id, current_user, brand_id, db)
+    count_stmt = apply_brand_scope(count_stmt, VisibilityLog.brand_id, current_user, brand_id, db)
     if photo_id:
         stmt = stmt.where(VisibilityLog.photo_id == photo_id.strip())
         count_stmt = count_stmt.where(VisibilityLog.photo_id == photo_id.strip())

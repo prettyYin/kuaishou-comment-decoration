@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.deps import (
     assert_brand_access,
     get_db,
+    apply_brand_scope,
     require_any_permission,
     require_permissions,
     resolve_list_brand_filter,
@@ -88,7 +89,6 @@ def list_feishu_groups(
     ),
     db: Session = Depends(get_db),
 ) -> list[FeishuGroupOut]:
-    allowed_brand_ids = resolve_list_brand_filter(current_user, brand_id)
     stmt = (
         select(FeishuNotificationGroup)
         .options(
@@ -96,8 +96,7 @@ def list_feishu_groups(
             selectinload(FeishuNotificationGroup.webhooks),
         )
     )
-    if allowed_brand_ids is not None:
-        stmt = stmt.where(FeishuNotificationGroup.brand_id.in_(allowed_brand_ids))
+    stmt = apply_brand_scope(stmt, FeishuNotificationGroup.brand_id, current_user, brand_id, db)
     groups = db.scalars(stmt.order_by(FeishuNotificationGroup.id.asc())).all()
     return [_serialize_group(g) for g in groups]
 

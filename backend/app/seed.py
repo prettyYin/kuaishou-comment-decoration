@@ -136,8 +136,8 @@ def seed_database(db: Session) -> None:
         else:
             if role_code == "operation_specialist" and role.name != str(role_cfg["name"]):
                 role.name = str(role_cfg["name"])
-            if role_code == "super_admin":
-                # Ensure super_admin always holds exact canonical permission set
+            if role_code in ("super_admin", "viewer"):
+                # Ensure super_admin and read-only viewer always hold exact canonical permission sets
                 role.permissions = target_perms
     db.flush()
 
@@ -149,8 +149,8 @@ def seed_database(db: Session) -> None:
             role_codes = {p.code for p in role.permissions}
             to_add: set[str] = set()
             if "announcement:read" in newly_created_codes and (
-                role.code in ("operation_specialist", "viewer")
-                or bool(role_codes & {"material:read", "live:read"})
+                role.code == "operation_specialist"
+                or (role.code != "viewer" and bool(role_codes & {"material:read", "live:read"}))
             ):
                 to_add.add("announcement:read")
             if "material:recover_tag" in newly_created_codes and (

@@ -2019,10 +2019,15 @@ def run_live_monitor_cycle(
     if respect_window and not is_within_monitor_window(db):
         return {"skipped_window": 1, "checked": 0}
 
+    from sqlalchemy import or_
+    from app.core.rbac import get_demo_brand_ids
+
+    demo_ids = get_demo_brand_ids(db)
+    room_stmt = select(LiveRoom).where(LiveRoom.is_monitoring.is_(True))
+    if demo_ids:
+        room_stmt = room_stmt.where(or_(LiveRoom.brand_id.is_(None), LiveRoom.brand_id.notin_(demo_ids)))
     rooms = list(
-        db.scalars(
-            select(LiveRoom).where(LiveRoom.is_monitoring.is_(True)).order_by(LiveRoom.id.asc())
-        ).all()
+        db.scalars(room_stmt.order_by(LiveRoom.id.asc())).all()
     )
     if not rooms:
         return {"skipped_window": 0, "checked": 0}

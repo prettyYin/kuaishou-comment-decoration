@@ -11,6 +11,7 @@ from app.api.deps import (
     assert_brand_access,
     get_db,
     require_permissions,
+    apply_brand_scope,
     resolve_list_brand_filter,
     resolve_target_brand_id,
 )
@@ -143,13 +144,11 @@ def list_live_rooms(
     current_user: User = Depends(require_permissions("live:read")),
     db: Session = Depends(get_db),
 ) -> list[LiveRoomOut]:
-    allowed_brand_ids = resolve_list_brand_filter(current_user, brand_id)
     stmt = select(LiveRoom).options(
         selectinload(LiveRoom.brand),
         selectinload(LiveRoom.oauth_account),
     )
-    if allowed_brand_ids is not None:
-        stmt = stmt.where(LiveRoom.brand_id.in_(allowed_brand_ids))
+    stmt = apply_brand_scope(stmt, LiveRoom.brand_id, current_user, brand_id, db)
     rooms = db.scalars(stmt.order_by(LiveRoom.id.desc())).all()
     groups = {
         g.id: g.name for g in db.scalars(select(FeishuNotificationGroup)).all()

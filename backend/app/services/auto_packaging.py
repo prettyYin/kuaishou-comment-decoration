@@ -1702,19 +1702,22 @@ def run_due_auto_packaging_rules(
     if not _AUTO_PKG_LOCK.acquire(blocking=False):
         return {"executed": 0, "skipped_locked": 1}
     try:
+        from sqlalchemy import or_
+        from app.core.rbac import get_demo_brand_ids
+
         check_and_resume_paused_queue(db, http_client=http_client, trigger_worker=True)
         now = utcnow_naive()
-        rules = list(
-            db.scalars(
-                select(AutoPackagingRule)
-                .where(
-                    AutoPackagingRule.enabled.is_(True),
-                    (AutoPackagingRule.next_run_at.is_(None))
-                    | (AutoPackagingRule.next_run_at <= now),
-                )
-                .order_by(AutoPackagingRule.id.asc())
-            ).all()
+        demo_ids = get_demo_brand_ids(db)
+        rule_stmt = select(AutoPackagingRule).where(
+            AutoPackagingRule.enabled.is_(True),
+            (AutoPackagingRule.next_run_at.is_(None))
+            | (AutoPackagingRule.next_run_at <= now),
         )
+        if demo_ids:
+            rule_stmt = rule_stmt.where(
+                or_(AutoPackagingRule.brand_id.is_(None), AutoPackagingRule.brand_id.notin_(demo_ids))
+            )
+        rules = list(db.scalars(rule_stmt.order_by(AutoPackagingRule.id.asc())).all())
         executed = 0
         for rule in rules:
             execute_auto_rule(

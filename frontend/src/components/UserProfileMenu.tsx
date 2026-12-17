@@ -30,6 +30,7 @@ const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export function UserProfileMenu() {
   const {
     user,
+    isPureViewer,
     logout,
     updateProfile,
     uploadAvatar,
@@ -106,12 +107,14 @@ export function UserProfileMenu() {
   if (!user) return null;
 
   const openProfileModal = () => {
+    if (isPureViewer) return;
     setMenuOpen(false);
     setDisplayNameInput(user.display_name || user.username);
     setProfileOpen(true);
   };
 
   const openPasswordModal = () => {
+    if (isPureViewer) return;
     setMenuOpen(false);
     setOldPassword("");
     setNewPassword("");
@@ -251,23 +254,27 @@ export function UserProfileMenu() {
             </div>
 
             <div className="p-1.5 space-y-0.5">
-              <button
-                type="button"
-                onClick={openProfileModal}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
-              >
-                <UserIcon className="w-4 h-4 text-[var(--text-muted)]" />
-                <span>个人资料与头像</span>
-              </button>
-              <button
-                type="button"
-                onClick={openPasswordModal}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
-              >
-                <KeyRound className="w-4 h-4 text-[var(--text-muted)]" />
-                <span>修改密码</span>
-              </button>
-              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              {!isPureViewer && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openProfileModal}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+                  >
+                    <UserIcon className="w-4 h-4 text-[var(--text-muted)]" />
+                    <span>个人资料与头像</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openPasswordModal}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-main)] hover:bg-[var(--surface-hover)] transition cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4 text-[var(--text-muted)]" />
+                    <span>修改密码</span>
+                  </button>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                </>
+              )}
               <button
                 type="button"
                 onClick={handleLogout}

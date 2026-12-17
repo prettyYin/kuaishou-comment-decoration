@@ -18,6 +18,7 @@ from app.api.deps import (
     is_admin_or_super,
     require_any_permission,
     require_permissions,
+    apply_brand_scope,
     resolve_list_brand_filter,
     resolve_target_brand_id,
 )
@@ -72,13 +73,10 @@ def list_comment_groups(
     current_user: User = Depends(require_any_permission("comment:read", "material:read", "order:create", "automation:create", "automation:update")),
     db: Session = Depends(get_db),
 ) -> list[CommentGroupOut]:
-    allowed_brands = resolve_list_brand_filter(current_user, brand_id)
-
     stmt = select(CommentGroup).order_by(CommentGroup.id.asc())
     if not can_view_all_comments(current_user):
         stmt = stmt.where(CommentGroup.created_by == current_user.id)
-    if allowed_brands is not None:
-        stmt = stmt.where(CommentGroup.brand_id.in_(allowed_brands))
+    stmt = apply_brand_scope(stmt, CommentGroup.brand_id, current_user, brand_id, db)
     if spu_id is not None:
         stmt = stmt.where(CommentGroup.spu_id == spu_id)
     if package_type:
@@ -299,8 +297,6 @@ def list_comment_items(
     current_user: User = Depends(require_any_permission("comment:read", "material:read", "order:create", "automation:create", "automation:update")),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[CommentItemOut]:
-    allowed_brands = resolve_list_brand_filter(current_user, brand_id)
-
     stmt = select(CommentItem).options(selectinload(CommentItem.group))
     count_stmt = select(func.count(CommentItem.id))
 
@@ -312,16 +308,15 @@ def list_comment_items(
             )
         assert_brand_access(current_user, group.brand_id)
         assert_comment_group_access(current_user, group.created_by)
-        if allowed_brands is not None and group.brand_id not in allowed_brands:
+        if brand_id is not None and group.brand_id != brand_id:
             return PaginatedResponse(items=[], total=0, page=page, page_size=page_size)
         stmt = stmt.where(CommentItem.group_id == group_id)
         count_stmt = count_stmt.where(CommentItem.group_id == group_id)
-    elif allowed_brands is not None or not can_view_all_comments(current_user):
+    else:
         stmt = stmt.join(CommentGroup, CommentItem.group_id == CommentGroup.id)
         count_stmt = count_stmt.join(CommentGroup, CommentItem.group_id == CommentGroup.id)
-        if allowed_brands is not None:
-            stmt = stmt.where(CommentGroup.brand_id.in_(allowed_brands))
-            count_stmt = count_stmt.where(CommentGroup.brand_id.in_(allowed_brands))
+        stmt = apply_brand_scope(stmt, CommentGroup.brand_id, current_user, brand_id, db)
+        count_stmt = apply_brand_scope(count_stmt, CommentGroup.brand_id, current_user, brand_id, db)
         if not can_view_all_comments(current_user):
             stmt = stmt.where(CommentGroup.created_by == current_user.id)
             count_stmt = count_stmt.where(CommentGroup.created_by == current_user.id)

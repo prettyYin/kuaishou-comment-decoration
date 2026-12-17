@@ -15,6 +15,9 @@ from app.api.deps import (
     is_super_admin,
     require_any_permission,
     require_permissions,
+    apply_brand_scope,
+    get_user_brand_ids,
+    is_pure_viewer,
     resolve_list_brand_filter,
     resolve_target_brand_id,
 )
@@ -182,8 +185,6 @@ def list_materials(
     current_user: User = Depends(require_permissions("material:read")),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[MaterialOut]:
-    allowed_brands = resolve_list_brand_filter(current_user, brand_id)
-
     stmt = select(Material).options(
         selectinload(Material.brand),
         selectinload(Material.spu),
@@ -195,8 +196,8 @@ def list_materials(
     view_all = can_view_all_materials(current_user)
     if not view_all:
         filters.append(Material.created_by == current_user.id)
-    if allowed_brands is not None:
-        filters.append(Material.brand_id.in_(allowed_brands))
+    stmt = apply_brand_scope(stmt, Material.brand_id, current_user, brand_id, db)
+    count_stmt = apply_brand_scope(count_stmt, Material.brand_id, current_user, brand_id, db)
     if spu_id is not None:
         filters.append(Material.spu_id == spu_id)
     if oauth_account_id is not None:
@@ -530,6 +531,19 @@ def get_material_oauth_accounts(
     current_user: User = Depends(require_permissions("material:read")),
     db: Session = Depends(get_db),
 ) -> list[OAuthAccountOption]:
+    if is_pure_viewer(current_user):
+        demo_bids = get_user_brand_ids(current_user)
+        return [
+            OAuthAccountOption(
+                id=999001,
+                account_name="星澜美妆演示户",
+                brand_id=demo_bids[0] if demo_bids else None,
+                brand_name="星澜美妆（演示）",
+                primary_advertiser_id="88001234",
+                advertiser_count=2,
+                status="valid",
+            )
+        ]
     allowed_brands = resolve_list_brand_filter(current_user, brand_id)
     rows = list_brand_oauth_accounts(
         db,

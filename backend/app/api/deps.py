@@ -8,11 +8,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.rbac import (
+    DEMO_BRAND_CODE,
+    apply_brand_scope,
     assert_brand_access,
+    assert_not_pure_viewer,
     assert_owner_access,
     can_view_all_materials,
+    get_demo_brand_ids,
     get_user_brand_ids,
     is_admin_or_super,
+    is_pure_viewer,
     is_super_admin,
     resolve_list_brand_filter,
     resolve_target_brand_id,
@@ -50,6 +55,8 @@ def _load_active_user_from_token(token: str, db: Session) -> User:
             detail="User not found or inactive.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if is_pure_viewer(user):
+        setattr(user, "_demo_brand_ids", get_demo_brand_ids(db))
     return user
 
 
@@ -115,11 +122,16 @@ __all__ = [
     "require_permissions",
     "require_any_permission",
     "is_admin_or_super",
+    "is_pure_viewer",
     "is_super_admin",
     "can_view_all_materials",
+    "assert_not_pure_viewer",
     "assert_owner_access",
     "get_user_brand_ids",
     "resolve_list_brand_filter",
     "assert_brand_access",
+    "apply_brand_scope",
+    "get_demo_brand_ids",
+    "DEMO_BRAND_CODE",
     "resolve_target_brand_id",
 ]

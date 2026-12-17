@@ -16,6 +16,8 @@ from app.api.deps import (
     is_super_admin,
     require_any_permission,
     require_permissions,
+    apply_brand_scope,
+    is_pure_viewer,
     resolve_list_brand_filter,
 )
 from app.core.rbac import user_has_permissions
@@ -70,13 +72,21 @@ router = APIRouter(prefix="/packaging", tags=["packaging"])
 
 @router.get("/yunyeka/info")
 def get_yunyeka_info(
-    _: User = Depends(
+    current_user: User = Depends(
         require_any_permission(
             "material:read", "order:read", "order:create", "automation:read", "sys_haichuang:read", "sys_goods:read"
         )
     ),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if is_pure_viewer(current_user):
+        return {
+            "configured": True,
+            "id": "demo_001",
+            "userName": "星澜演示账户",
+            "userBalance": "1288.00",
+            "demo_mode": True,
+        }
     try:
         info = yunyeka_svc.get_user_info(db)
         return {
@@ -351,8 +361,6 @@ def list_packaging_orders(
     current_user: User = Depends(require_permissions("order:read")),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[PackagingOrderOut]:
-    allowed_brands = resolve_list_brand_filter(current_user, brand_id)
-
     stmt = select(PackagingOrder).options(
         selectinload(PackagingOrder.material),
         selectinload(PackagingOrder.reply_task).selectinload(CommentReplyTask.items),
@@ -362,9 +370,8 @@ def list_packaging_orders(
     if not can_view_all_materials(current_user):
         stmt = stmt.where(PackagingOrder.created_by == current_user.id)
         count_stmt = count_stmt.where(PackagingOrder.created_by == current_user.id)
-    if allowed_brands is not None:
-        stmt = stmt.where(PackagingOrder.brand_id.in_(allowed_brands))
-        count_stmt = count_stmt.where(PackagingOrder.brand_id.in_(allowed_brands))
+    stmt = apply_brand_scope(stmt, PackagingOrder.brand_id, current_user, brand_id, db)
+    count_stmt = apply_brand_scope(count_stmt, PackagingOrder.brand_id, current_user, brand_id, db)
     if material_id is not None:
         stmt = stmt.where(PackagingOrder.material_id == material_id)
         count_stmt = count_stmt.where(PackagingOrder.material_id == material_id)
@@ -488,13 +495,9 @@ def list_grouped_packaging_orders(
     current_user: User = Depends(require_permissions("order:read")),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[MaterialOrderGroupOut]:
-    allowed_brands = resolve_list_brand_filter(current_user, brand_id)
-
     filters = []
     if not can_view_all_materials(current_user):
         filters.append(PackagingOrder.created_by == current_user.id)
-    if allowed_brands is not None:
-        filters.append(PackagingOrder.brand_id.in_(allowed_brands))
     if status_filter:
         filters.append(PackagingOrder.status == status_filter)
     if package_type:
@@ -566,6 +569,7 @@ def list_grouped_packaging_orders(
         grp_stmt = grp_stmt.outerjoin(Material, PackagingOrder.material_id == Material.id)
     for cond in filters:
         grp_stmt = grp_stmt.where(cond)
+    grp_stmt = apply_brand_scope(grp_stmt, PackagingOrder.brand_id, current_user, brand_id, db)
     grp_stmt = grp_stmt.group_by(PackagingOrder.material_id)
 
     subq = grp_stmt.subquery()
@@ -595,6 +599,7 @@ def list_grouped_packaging_orders(
         ord_stmt = ord_stmt.outerjoin(Material, PackagingOrder.material_id == Material.id)
     for cond in filters:
         ord_stmt = ord_stmt.where(cond)
+    ord_stmt = apply_brand_scope(ord_stmt, PackagingOrder.brand_id, current_user, brand_id, db)
     ord_rows = list(db.scalars(ord_stmt.order_by(PackagingOrder.id.desc())).all())
 
     orders_by_mat: dict[int, list[PackagingOrder]] = {}

@@ -1715,18 +1715,23 @@ def run_due_comment_reply_tasks(
     if not _REPLY_JOB_LOCK.acquire(blocking=False):
         return {"polled": 0, "skipped_locked": 1}
     try:
+        from sqlalchemy import or_
+        from app.core.rbac import get_demo_brand_ids
+
         now = utcnow_naive()
+        demo_ids = get_demo_brand_ids(db)
+        task_stmt = select(CommentReplyTask).options(selectinload(CommentReplyTask.items)).where(
+            CommentReplyTask.status.in_(("pending", "polling")),
+            (CommentReplyTask.next_poll_at.is_(None))
+            | (CommentReplyTask.next_poll_at <= now),
+        )
+        if demo_ids:
+            task_stmt = task_stmt.where(
+                or_(CommentReplyTask.brand_id.is_(None), CommentReplyTask.brand_id.notin_(demo_ids))
+            )
         tasks = list(
             db.scalars(
-                select(CommentReplyTask)
-                .options(selectinload(CommentReplyTask.items))
-                .where(
-                    CommentReplyTask.status.in_(("pending", "polling")),
-                    (CommentReplyTask.next_poll_at.is_(None))
-                    | (CommentReplyTask.next_poll_at <= now),
-                )
-                .order_by(CommentReplyTask.id.asc())
-                .limit(max(1, int(limit)))
+                task_stmt.order_by(CommentReplyTask.id.asc()).limit(max(1, int(limit)))
             ).all()
         )
         fetched_cache: dict[
