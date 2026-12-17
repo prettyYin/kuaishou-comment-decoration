@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 _AUTO_PKG_LOCK = threading.Lock()
 _QUEUE_WORKER_LOCK = threading.Lock()
 SYS_KEY_QUEUE_BALANCE_ALERT_SENT = "auto_packaging_balance_alert_sent"
+_TZ_CN = timezone(timedelta(hours=8))
 
 
 def _match_keywords(
@@ -134,6 +135,59 @@ def _is_locally_packaged(
     )
 
 
+def _is_locally_unavailable(pid: str, existing_mats: dict[str, Material]) -> bool:
+    mat = existing_mats.get(pid)
+    return bool(mat is not None and mat.visibility_status in ("deleted", "hidden"))
+
+
+def _is_unavailable_photo_status(photo_status: Any) -> bool:
+    if photo_status is None or photo_status == "":
+        return False
+    try:
+        return int(photo_status) != 1
+    except Exception:
+        return False
+
+
+_TRANSIENT_SHORT_URL_ERROR_KEYWORDS = (
+    "限流",
+    "额度",
+    "鉴权",
+    "网络",
+    "超时",
+    "连接失败",
+    "代理",
+    "timeout",
+    "rate limit",
+    "http 429",
+    "http 5",
+    "http 401",
+    "http 402",
+    "http 403",
+    "尚未配置",
+)
+_PERMANENT_SHORT_URL_UNAVAILABLE_KEYWORDS = (
+    "暂无法生成快手短链",
+    "可能已删除",
+    "仅自己可见",
+    "未公开发布",
+    "已屏蔽",
+    "不可见",
+    "作品不存在",
+    "视频不存在",
+)
+
+
+def _is_permanent_short_url_unavailable_error(err_msg: str | None) -> bool:
+    s = str(err_msg or "").strip()
+    if not s:
+        return False
+    s_lower = s.lower()
+    if any(kw in s_lower for kw in _TRANSIENT_SHORT_URL_ERROR_KEYWORDS):
+        return False
+    return any(kw in s_lower for kw in _PERMANENT_SHORT_URL_UNAVAILABLE_KEYWORDS)
+
+
 def _estimate_modes_cost_per_material(
     db: Session, modes_config: list[dict[str, Any]]
 ) -> Decimal:
@@ -190,11 +244,14 @@ def _set_balance_alert_sent(db: Session, sent: bool) -> None:
         row.value = val
 
 
-def _today_start_naive() -> datetime:
-    now = utcnow_naive()
-    return now.replace(hour=0, minute=0, second=0, microsecond=0)
-    now = utcnow_naive()
-    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+def _today_start_naive(now_utc8: datetime | None = None) -> datetime:
+    now_cn = now_utc8 or datetime.now(_TZ_CN)
+    if now_cn.tzinfo is None:
+        now_cn = now_cn.replace(tzinfo=_TZ_CN)
+    else:
+        now_cn = now_cn.astimezone(_TZ_CN)
+    cn_midnight = now_cn.replace(hour=0, minute=0, second=0, microsecond=0)
+    return cn_midnight.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def get_rule_today_ordered_count(db: Session, rule_id: int) -> int:
@@ -202,8 +259,18 @@ def get_rule_today_ordered_count(db: Session, rule_id: int) -> int:
     cnt = db.scalar(
         select(func.count(func.distinct(PackagingOrder.material_id))).where(
             PackagingOrder.auto_rule_id == rule_id,
-            PackagingOrder.status != "failed",
+            PackagingOrder.status.notin_(("failed", "refunded")),
             PackagingOrder.created_at >= start_dt,
+        )
+    )
+    return int(cnt or 0)
+
+
+def get_rule_total_ordered_count(db: Session, rule_id: int) -> int:
+    cnt = db.scalar(
+        select(func.count(func.distinct(PackagingOrder.material_id))).where(
+            PackagingOrder.auto_rule_id == rule_id,
+            PackagingOrder.status.notin_(("failed", "refunded")),
         )
     )
     return int(cnt or 0)
@@ -355,6 +422,8 @@ def _scan_report_first_mode(
         if _is_locally_packaged(cand["photo_id"], existing_mats, active_order_pids):
             skipped_packaged += 1
             continue
+        if _is_locally_unavailable(cand["photo_id"], existing_mats):
+            continue
         to_verify.append(cand)
 
     # 4. Batch metadata lookup (10 per request, 90d window only) to verify photo_tag & create_time
@@ -419,6 +488,8 @@ def _scan_report_first_mode(
             tags = [str(t).strip() for t in (meta.get("photo_tag") or []) if t is not None]
             if "已包装" in tags:
                 skipped_packaged += 1
+                continue
+            if _is_unavailable_photo_status(meta.get("photo_status")):
                 continue
 
             ct_ms = _normalize_create_time_ms(meta.get("create_time"))
@@ -560,7 +631,13 @@ def scan_rule_candidates(
                     for pid in new_pids_in_page:
                         it = raw_by_pid[pid]
                         tags = [str(t).strip() for t in (it.get("photo_tag") or []) if t is not None]
-                        if "已包装" in tags or _is_locally_packaged(pid, ex_m, act_p):
+                        if (
+                            "已包装" in tags
+                            or _is_locally_packaged(pid, ex_m, act_p)
+                            or _is_unavailable_photo_status(it.get("photo_status"))
+                            or it.get("visibility_status") in ("deleted", "hidden")
+                            or _is_locally_unavailable(pid, ex_m)
+                        ):
                             continue
                         if _match_keywords(
                             it.get("photo_name"), rule.include_keywords, rule.exclude_keywords
@@ -613,6 +690,12 @@ def scan_rule_candidates(
         )
         if is_already_packaged:
             skipped_packaged += 1
+            continue
+        if (
+            _is_unavailable_photo_status(item.get("photo_status"))
+            or item.get("visibility_status") in ("deleted", "hidden")
+            or _is_locally_unavailable(pid, existing_mats)
+        ):
             continue
 
         acc_id_item = item.get("oauth_account_id")
@@ -1541,6 +1624,7 @@ def execute_auto_rule(
         grouped_pids.setdefault(key, []).append(item["photo_id"])
 
     material_map: dict[str, Material] = {}
+    lookup_errors: dict[str, str] = {}
     pre_details: list[dict[str, Any]] = []
     for (acc_id, adv_id), pids in grouped_pids.items():
         try:
@@ -1556,6 +1640,8 @@ def execute_auto_rule(
             )
             for mat in lookup_res.get("items") or []:
                 material_map[mat.photo_id] = mat
+            for err_pid, err_msg in (lookup_res.get("errors") or {}).items():
+                lookup_errors[str(err_pid)] = str(err_msg)
         except Exception as exc:
             for pid in pids:
                 pre_details.append(
@@ -1580,13 +1666,27 @@ def execute_auto_rule(
         if mat is None:
             continue
         if not mat.short_url:
+            err_text = lookup_errors.get(pid)
+            if _is_permanent_short_url_unavailable_error(err_text):
+                mat.visibility_status = "hidden"
+                mat.visibility_updated_at = utcnow_naive()
+                pre_details.append(
+                    {
+                        "photo_id": pid,
+                        "photo_name": mat.photo_name,
+                        "status": "skipped_unavailable",
+                        "note": "视频在快手主页已屏蔽或不可见，已自动跳过",
+                        "metrics": item.get("metrics"),
+                    }
+                )
+                continue
             failed_pre_orders += 1
             pre_details.append(
                 {
                     "photo_id": pid,
                     "photo_name": mat.photo_name,
                     "status": "no_short_url",
-                    "error": "未能获取快手短链",
+                    "error": err_text or "未能获取快手短链",
                     "metrics": item.get("metrics"),
                 }
             )

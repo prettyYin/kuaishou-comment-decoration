@@ -981,6 +981,13 @@ export function AutoPackagingTab({
                         </strong>
                         <span>条</span>
                       </span>
+                      <span className="inline-flex items-baseline gap-1 text-[11px] px-2.5 py-0.5 rounded-lg border border-[var(--badge-sky-border)] bg-[var(--badge-sky-bg)] text-[var(--tone-sky-text)]">
+                        <span>累计已下</span>
+                        <strong className="text-sm font-extrabold tabular-nums leading-none">
+                          {rule.total_ordered_count ?? 0}
+                        </strong>
+                        <span>条</span>
+                      </span>
                       {rule.metric_sort_by && rule.metric_sort_by !== "cost_desc" && (
                         <span className="text-[11px] px-2 py-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] text-[var(--text-secondary)]">
                           排序：{getMetricSortLabel(rule.metric_sort_by)}
@@ -1882,38 +1889,43 @@ export function AutoPackagingTab({
                                 </span>
                               </div>
                               <div className="shrink-0 flex items-center gap-2 tabular-nums">
-                                {r.trigger_type !== "dry_run" && (
-                                  <span className="flex items-center gap-1.5">
-                                    <span
-                                      className={
-                                        createdCnt > 0
-                                          ? "text-[var(--tone-emerald-text)] font-medium"
-                                          : "text-[var(--text-muted)]"
-                                      }
-                                    >
-                                      成功 {createdCnt} 单
+                                {r.trigger_type !== "dry_run" &&
+                                  (d.status === "skipped_unavailable" ? (
+                                    <span className="px-1.5 py-0.5 rounded border text-[10px] font-medium badge-amber">
+                                      已屏蔽自动跳过
                                     </span>
-                                    <span
-                                      className={
-                                        failedCnt > 0
-                                          ? "text-[var(--tone-rose-text)] font-medium"
-                                          : "text-[var(--text-muted)]"
-                                      }
-                                    >
-                                      失败 {failedCnt} 单
+                                  ) : (
+                                    <span className="flex items-center gap-1.5">
+                                      <span
+                                        className={
+                                          createdCnt > 0
+                                            ? "text-[var(--tone-emerald-text)] font-medium"
+                                            : "text-[var(--text-muted)]"
+                                        }
+                                      >
+                                        成功 {createdCnt} 单
+                                      </span>
+                                      <span
+                                        className={
+                                          failedCnt > 0
+                                            ? "text-[var(--tone-rose-text)] font-medium"
+                                            : "text-[var(--text-muted)]"
+                                        }
+                                      >
+                                        失败 {failedCnt} 单
+                                      </span>
+                                      {pendingCnt > 0 && (
+                                        <span className="text-[var(--tone-amber-text)]">
+                                          排队 {pendingCnt}
+                                        </span>
+                                      )}
+                                      {pausedCnt > 0 && (
+                                        <span className="text-[var(--tone-rose-text)]">
+                                          暂停 {pausedCnt}
+                                        </span>
+                                      )}
                                     </span>
-                                    {pendingCnt > 0 && (
-                                      <span className="text-[var(--tone-amber-text)]">
-                                        排队 {pendingCnt}
-                                      </span>
-                                    )}
-                                    {pausedCnt > 0 && (
-                                      <span className="text-[var(--tone-rose-text)]">
-                                        暂停 {pausedCnt}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
+                                  ))}
                               </div>
                             </div>
 
@@ -1970,6 +1982,10 @@ export function AutoPackagingTab({
                                     </div>
                                   );
                                 })}
+                              </div>
+                            ) : d.status === "skipped_unavailable" && d.note ? (
+                              <div className="text-[var(--tone-amber-text)] break-all">
+                                {String(d.note)}
                               </div>
                             ) : (
                               legacyErrors.length > 0 && (

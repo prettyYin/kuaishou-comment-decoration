@@ -147,6 +147,7 @@ class AutoPackagingRuleOut(BaseModel):
     feishu_group_ids: list[int] = Field(default_factory=list)
     feishu_group_name: Optional[str] = None
     today_ordered_count: int = 0
+    total_ordered_count: int = 0
     pending_queue_count: int = 0
     paused_queue_count: int = 0
     last_run_at: Optional[datetime] = None

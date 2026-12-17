@@ -752,6 +752,7 @@ export interface AutoPackagingRule {
   feishu_group_ids?: number[];
   feishu_group_name?: string | null;
   today_ordered_count: number;
+  total_ordered_count?: number;
   pending_queue_count?: number;
   paused_queue_count?: number;
   last_run_at?: string | null;

@@ -380,6 +380,9 @@ def batch_lookup_materials(
                             m.short_url = short_url
                             m.share_text = share_text
                             m.short_url_fetched_at = now_fetched
+                            if m.visibility_status == "hidden":
+                                m.visibility_status = "public"
+                                m.visibility_updated_at = now_fetched
                             if not m.photo_name and share_text:
                                 m.photo_name = extract_caption_from_share_text(share_text)
                             fetched_count += 1
@@ -403,7 +406,11 @@ def batch_lookup_materials(
                     )
                     m.short_url = short_url
                     m.share_text = share_text
-                    m.short_url_fetched_at = utcnow_naive()
+                    now_seq = utcnow_naive()
+                    m.short_url_fetched_at = now_seq
+                    if m.visibility_status == "hidden":
+                        m.visibility_status = "public"
+                        m.visibility_updated_at = now_seq
                     if not m.photo_name and share_text:
                         m.photo_name = extract_caption_from_share_text(share_text)
                     fetched_count += 1
@@ -458,9 +465,13 @@ def refresh_material_short_url(
             mat.updated_by = created_by
 
     short_url, share_text = generate_share_short_url(db, pid, http_client=http_client)
+    now_refreshed = utcnow_naive()
     mat.short_url = short_url
     mat.share_text = share_text
-    mat.short_url_fetched_at = utcnow_naive()
+    mat.short_url_fetched_at = now_refreshed
+    if mat.visibility_status == "hidden":
+        mat.visibility_status = "public"
+        mat.visibility_updated_at = now_refreshed
     if not mat.photo_name and share_text:
         mat.photo_name = extract_caption_from_share_text(share_text)
     db.commit()

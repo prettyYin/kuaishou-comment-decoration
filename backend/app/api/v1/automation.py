@@ -42,6 +42,7 @@ from app.services.auto_packaging import (
     dry_run_auto_rule,
     execute_auto_rule,
     get_rule_today_ordered_count,
+    get_rule_total_ordered_count,
 )
 from app.services.kuaishou_report import normalize_metric_filters
 from app.services.packaging import validate_order_quantity
@@ -78,6 +79,7 @@ def _serialize_rule(db: Session, rule: AutoPackagingRule) -> AutoPackagingRuleOu
         fg_names = [fg_map[gid] for gid in feishu_ids if gid in fg_map]
         out.feishu_group_name = "、".join(fg_names) if fg_names else None
     out.today_ordered_count = get_rule_today_ordered_count(db, rule.id)
+    out.total_ordered_count = get_rule_total_ordered_count(db, rule.id)
     out.pending_queue_count = int(
         db.scalar(
             select(func.count())

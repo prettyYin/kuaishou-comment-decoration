@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  EyeOff,
   HelpCircle,
   PauseCircle,
   Radio,
@@ -117,10 +118,17 @@ export function RenameStatusBadge({ status }: { status: string; tier?: string | 
 }
 
 export function VisibilityStatusBadge({ status }: { status: string }) {
-  if (status === "deleted" || status === "hidden") {
+  if (status === "deleted") {
     return (
       <StatusBadge variant="rose" icon={<Trash2 className="w-3 h-3" />}>
         已删除
+      </StatusBadge>
+    );
+  }
+  if (status === "hidden") {
+    return (
+      <StatusBadge variant="amber" icon={<EyeOff className="w-3 h-3" />}>
+        已屏蔽/不可见
       </StatusBadge>
     );
   }
