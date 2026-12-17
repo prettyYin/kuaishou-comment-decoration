@@ -31,7 +31,9 @@ def list_notifications(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     unread_only: bool = Query(default=False),
+    read_status: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
+    keyword: Optional[str] = Query(default=None, max_length=100),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InAppNotificationListResponse:
@@ -45,13 +47,28 @@ def list_notifications(
         stmt = stmt.where(vis)
         count_stmt = count_stmt.where(vis)
         unread_stmt = unread_stmt.where(vis)
-    if unread_only:
+
+    rs_norm = (read_status or "").strip().lower()
+    if unread_only or rs_norm == "unread":
         stmt = stmt.where(InAppNotification.is_read.is_(False))
         count_stmt = count_stmt.where(InAppNotification.is_read.is_(False))
+    elif rs_norm == "read":
+        stmt = stmt.where(InAppNotification.is_read.is_(True))
+        count_stmt = count_stmt.where(InAppNotification.is_read.is_(True))
+
     if category and category.strip():
         cat = category.strip()
         stmt = stmt.where(InAppNotification.category == cat)
         count_stmt = count_stmt.where(InAppNotification.category == cat)
+
+    if keyword and keyword.strip():
+        kw_like = f"%{keyword.strip()}%"
+        kw_cond = or_(
+            InAppNotification.title.ilike(kw_like),
+            InAppNotification.content.ilike(kw_like),
+        )
+        stmt = stmt.where(kw_cond)
+        count_stmt = count_stmt.where(kw_cond)
 
     total = int(db.scalar(count_stmt) or 0)
     unread_count = int(db.scalar(unread_stmt) or 0)
