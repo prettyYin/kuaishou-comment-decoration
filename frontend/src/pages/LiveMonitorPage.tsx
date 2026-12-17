@@ -1002,7 +1002,8 @@ export function LiveMonitorPage() {
           className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5"
         >
           {rooms.map((room) => {
-            const isLive = room.current_status === "live";
+            const isPausedAuth = room.probe_health === "paused_auth";
+            const isLive = !isPausedAuth && room.current_status === "live";
             const liveDuration = isLive ? elapsedSecondsSince(room.live_started_at, nowMs) : null;
             const feishuName =
               room.feishu_group_name ||
@@ -1103,7 +1104,7 @@ export function LiveMonitorPage() {
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
-                      <LiveStatusBadge status={room.current_status} />
+                      <LiveStatusBadge status={room.current_status} pausedAuth={isPausedAuth} />
                       <ProbeHealthBadge health={room.probe_health} />
                     </div>
                   </div>
@@ -1138,15 +1139,17 @@ export function LiveMonitorPage() {
                         className={
                           isLive
                             ? "text-[var(--tone-emerald-text)] font-medium"
-                            : room.probe_health === "paused_auth"
+                            : isPausedAuth
                             ? "text-[var(--tone-rose-text)] font-medium"
                             : "text-[var(--text-main)]"
                         }
                       >
                         {isLive
                           ? formatDuration(liveDuration)
-                          : room.probe_health === "paused_auth"
-                          ? "授权过期 已暂停监控"
+                          : isPausedAuth
+                          ? room.oauth_account_name
+                            ? `授权过期（${room.oauth_account_name}）`
+                            : "授权过期"
                           : room.is_monitoring
                           ? "监控中"
                           : "已暂停"}
@@ -1154,16 +1157,21 @@ export function LiveMonitorPage() {
                     </div>
                   </div>
 
-                  {room.last_error && (room.probe_health === "error" || room.probe_health === "paused_auth") && (
+                  {(isPausedAuth || (room.last_error && room.probe_health === "error")) && (
                     <TruncatedText
                       as="div"
                       text={
-                        room.probe_health === "paused_auth"
-                          ? `授权提示：${room.last_error}`
+                        isPausedAuth
+                          ? `授权提示：${
+                              room.last_error ||
+                              (room.oauth_account_name
+                                ? `所属授权账号「${room.oauth_account_name}」令牌已过期，请重新授权`
+                                : "所属授权账号令牌已过期，请重新授权")
+                            }`
                           : `最近探测异常：${room.last_error}`
                       }
                       className={`text-[11px] border rounded-lg px-2.5 py-1.5 ${
-                        room.probe_health === "paused_auth" ? "badge-rose" : "badge-amber"
+                        isPausedAuth ? "badge-rose" : "badge-amber"
                       }`}
                     />
                   )}

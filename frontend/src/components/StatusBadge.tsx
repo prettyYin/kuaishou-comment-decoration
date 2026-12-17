@@ -5,7 +5,7 @@ import {
   Clock,
   Eye,
   HelpCircle,
-  KeyRound,
+  PauseCircle,
   Radio,
   RefreshCw,
   Tag,
@@ -49,7 +49,20 @@ export function StatusBadge({
   );
 }
 
-export function LiveStatusBadge({ status }: { status: string }) {
+export function LiveStatusBadge({
+  status,
+  pausedAuth = false,
+}: {
+  status: string;
+  pausedAuth?: boolean;
+}) {
+  if (pausedAuth) {
+    return (
+      <StatusBadge variant="rose" icon={<PauseCircle className="w-3 h-3" />}>
+        已暂停
+      </StatusBadge>
+    );
+  }
   if (status === "live") {
     return (
       <StatusBadge variant="emerald" icon={<Radio className="w-3 h-3 animate-pulse" />}>
@@ -68,13 +81,6 @@ export function LiveStatusBadge({ status }: { status: string }) {
 }
 
 export function ProbeHealthBadge({ health }: { health: string }) {
-  if (health === "paused_auth") {
-    return (
-      <StatusBadge variant="rose" icon={<KeyRound className="w-3 h-3" />}>
-        授权过期 已暂停监控
-      </StatusBadge>
-    );
-  }
   if (health === "error") {
     return (
       <StatusBadge variant="amber" icon={<AlertTriangle className="w-3 h-3" />}>

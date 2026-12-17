@@ -123,6 +123,17 @@ def _serialize_room(db: Session, room: LiveRoom, group_name_map: dict[int, str] 
     out.feishu_group_ids = fids
     out.feishu_group_id = fids[0] if fids else room.feishu_group_id
     out.feishu_group_name = group_name
+    if (
+        room.source_type == "dsp_authorized"
+        and room.is_monitoring
+        and room.oauth_account is not None
+        and room.oauth_account.status == "expired"
+    ):
+        out.probe_health = "paused_auth"
+        if not out.last_error:
+            out.last_error = (
+                f"所属授权账号「{room.oauth_account.account_name}」令牌已过期，已暂停监控，恢复授权后自动继续"
+            )
     return out
 
 

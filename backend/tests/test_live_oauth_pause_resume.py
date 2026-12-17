@@ -388,3 +388,41 @@ def test_feishu_push_disabled_intercepts_http_and_logs_dry_run(
     assert "[DRY_RUN]" in res[0][2]
     logs = list(db_session.scalars(select(FeishuSendLog)).all())
     assert len(logs) == 2
+
+
+def test_serialize_room_reflects_expired_oauth_realtime(db_session: Session) -> None:
+    from app.api.v1.live import _serialize_room
+
+    brand, grp, _wh = _setup_brand_and_feishu(db_session)
+    acc = _make_oauth_account(
+        db_session,
+        brand_id=brand.id,
+        name="胶笔",
+        status="expired",
+        token="tok_exp",
+        adv_id="2002",
+    )
+    room = LiveRoom(
+        input_raw="5870398989",
+        input_type="kuaishou_id",
+        kuaishou_id="3xzvgp6uzzz7m7q",
+        user_id="5870398989",
+        anchor_name="三资堂彩妆",
+        live_url="https://live.kuaishou.com/u/3xzvgp6uzzz7m7q",
+        source_type="dsp_authorized",
+        brand_id=brand.id,
+        oauth_account_id=acc.id,
+        feishu_group_id=grp.id,
+        is_monitoring=True,
+        current_status="offline",
+        probe_health="ok",
+        last_error=None,
+    )
+    db_session.add(room)
+    db_session.commit()
+    db_session.refresh(room)
+
+    out = _serialize_room(db_session, room, {grp.id: grp.name})
+    assert out.probe_health == "paused_auth"
+    assert out.oauth_account_name == "胶笔"
+    assert "胶笔" in (out.last_error or "")
