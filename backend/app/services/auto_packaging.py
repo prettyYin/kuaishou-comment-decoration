@@ -805,6 +805,59 @@ def dry_run_auto_rule(
     }
 
 
+def notify_global_yunyeka_balance_low(
+    db: Session,
+    *,
+    balance: Decimal | None,
+    required_amount: Decimal,
+    paused_count: int = 0,
+    source: str = "auto",
+    global_enabled: bool | None = None,
+    global_threshold: Decimal | None = None,
+    global_feishu_gids: list[int] | None = None,
+    http_client: httpx.Client | None = None,
+) -> bool:
+    """Send unified global Feishu balance alert once until balance recovers."""
+    if _get_balance_alert_sent(db):
+        return False
+
+    if global_enabled is None or global_threshold is None or global_feishu_gids is None:
+        global_enabled, global_threshold, global_feishu_gids = _load_global_balance_alert_config(
+            db
+        )
+
+    _set_balance_alert_sent(db, True)
+    db.commit()
+
+    if not (global_enabled and global_feishu_gids):
+        return False
+
+    bal_text = f"¥{balance}" if balance is not None else "未知"
+    lines = [f"**当前嗨创余额**：{bal_text}"]
+    if global_threshold > Decimal("0"):
+        lines.append(f"**所需金额 / 全局保护阈值**：¥{required_amount} / ¥{global_threshold}")
+    else:
+        lines.append(f"**本笔所需金额**：¥{required_amount}")
+    if paused_count > 0:
+        lines.append(f"**暂停排队订单数**：{paused_count} 笔")
+    if source == "manual":
+        lines.append("**处理说明**：当前包装下单因嗨创余额不足失败，请及时充值后重试。")
+    else:
+        lines.append("**处理说明**：已暂停自动化排队下单，待充值余额恢复后将自动续单。")
+
+    for gid in global_feishu_gids:
+        send_group_text_notification(
+            db,
+            gid,
+            title="嗨创余额不足告警",
+            lines=lines,
+            event_type="balance_low",
+            template="red",
+            http_client=http_client,
+        )
+    return True
+
+
 def _pause_queue_for_balance(
     db: Session,
     *,
@@ -864,8 +917,6 @@ def _pause_queue_for_balance(
             run_obj.finished_at = now
 
     already_alerted = _get_balance_alert_sent(db)
-    if not already_alerted:
-        _set_balance_alert_sent(db, True)
     db.commit()
 
     if not already_alerted:
@@ -887,22 +938,17 @@ def _pause_queue_for_balance(
                 "paused_count": paused_count,
             },
         )
-        if global_enabled and global_feishu_gids:
-            bal_text = f"¥{balance}" if balance is not None else "未知"
-            lines = [
-                f"**当前嗨创余额**：{bal_text}",
-                f"**本笔所需 / 全局保护阈值**：¥{required_amount} / ¥{global_threshold}",
-                f"**暂停排队订单数**：{paused_count} 笔",
-                "**处理结果**：已暂停当前及后续订单，待充值余额恢复后将自动续单。",
-            ]
-            for gid in global_feishu_gids:
-                send_group_text_notification(
-                    db,
-                    gid,
-                    title=f"嗨创余额不足告警 · {rule_label}",
-                    lines=lines,
-                    http_client=http_client,
-                )
+        notify_global_yunyeka_balance_low(
+            db,
+            balance=balance,
+            required_amount=required_amount,
+            paused_count=paused_count,
+            source="auto",
+            global_enabled=global_enabled,
+            global_threshold=global_threshold,
+            global_feishu_gids=global_feishu_gids,
+            http_client=http_client,
+        )
     return paused_count
 
 
@@ -1293,20 +1339,38 @@ def check_and_resume_paused_queue(
             .order_by(AutoPackagingQueueItem.id.asc())
         ).all()
     )
-    if not paused_items:
-        return {"paused": 0, "resumed": 0}
+    paused_rules = list(
+        db.scalars(
+            select(AutoPackagingRule)
+            .where(AutoPackagingRule.last_run_status == "paused_balance")
+            .order_by(AutoPackagingRule.id.asc())
+        ).all()
+    )
+    if not paused_items and not paused_rules:
+        return {"paused": 0, "paused_rules": 0, "resumed": 0, "resumed_rules": 0}
 
     balance = _fetch_yunyeka_balance(db, http_client=http_client)
     global_enabled, global_threshold, _ = _load_global_balance_alert_config(db)
-    first_cost = Decimal(paused_items[0].estimated_cost or Decimal("0.00"))
+    first_cost = (
+        Decimal(paused_items[0].estimated_cost or Decimal("0.00"))
+        if paused_items
+        else Decimal("0.00")
+    )
     required = first_cost
     if global_enabled and global_threshold > required:
         required = global_threshold
 
     if balance is None or balance < required:
-        return {"paused": len(paused_items), "resumed": 0, "balance": str(balance)}
+        return {
+            "paused": len(paused_items),
+            "paused_rules": len(paused_rules),
+            "resumed": 0,
+            "resumed_rules": 0,
+            "balance": str(balance),
+        }
 
     resumed = 0
+    resumed_rules = 0
     touched_rule_ids: set[int] = set()
     touched_run_ids: set[int] = set()
     now = utcnow_naive()
@@ -1344,12 +1408,41 @@ def check_and_resume_paused_queue(
             run_obj.error_message = None
             run_obj.finished_at = None
 
+    # Also resume rules paused before enqueuing (0 queue items, e.g. stopped by global guard)
+    for r_obj in paused_rules:
+        if r_obj.id in touched_rule_ids:
+            continue
+        r_obj.last_error = None
+        if r_obj.enabled:
+            r_obj.last_run_status = "pending"
+            r_obj.next_run_at = now
+        else:
+            r_obj.last_run_status = None
+        paused_runs = list(
+            db.scalars(
+                select(AutoPackagingRun).where(
+                    AutoPackagingRun.rule_id == r_obj.id,
+                    AutoPackagingRun.status == "paused_balance",
+                )
+            ).all()
+        )
+        for pr in paused_runs:
+            pr.status = "completed"
+            pr.error_message = "嗨创余额已恢复，系统已自动触发续跑"
+        resumed_rules += 1
+
     _set_balance_alert_sent(db, False)
     db.commit()
 
     if resumed > 0 and trigger_worker:
         trigger_queue_worker_async()
-    return {"paused": len(paused_items), "resumed": resumed, "balance": str(balance)}
+    return {
+        "paused": len(paused_items),
+        "paused_rules": len(paused_rules),
+        "resumed": resumed,
+        "resumed_rules": resumed_rules,
+        "balance": str(balance),
+    }
 
 
 def execute_auto_rule(

@@ -298,13 +298,12 @@ def handle_account_expired(
     )
     enabled, group_ids = get_session_alert_config(db)
     if enabled and group_ids:
-        title = f"账号登录态失效告警 · {kind_label}"
+        title = "账号登录态失效告警"
         lines = [
             f"**账号名称**：{label}",
             f"**账号类型**：{kind_label}",
             f"**受影响业务**：{impact_desc}",
             f"**异常原因**：{str(error_msg or '登录态已过期')[:240]}",
-            f"**检测时间**：{format_shanghai_time(now)}",
             "**处理建议**：请前往「系统与配置」点击对应账号的「重新扫码」或重新授权",
         ]
         for gid in group_ids:
@@ -315,6 +314,8 @@ def handle_account_expired(
                     title=title,
                     lines=lines,
                     event_type="session_expired",
+                    template="red",
+                    event_time=now,
                 )
             except Exception:
                 pass
@@ -515,11 +516,10 @@ def handle_account_recovered(
         kind_label, _ = _ACCOUNT_KIND_META.get(account_kind, ("平台账号", ""))
         enabled, group_ids = get_session_alert_config(db)
         if enabled and group_ids:
-            title = f"账号登录态已恢复 · {kind_label}"
+            title = "账号登录态已恢复"
             lines = [
                 f"**账号名称**：{label}",
                 f"**账号类型**：{kind_label}",
-                f"**恢复时间**：{format_shanghai_time(now)}",
                 "**状态说明**：登录凭据已刷新为有效状态，相关业务已可正常执行",
             ]
             for gid in group_ids:
@@ -530,6 +530,8 @@ def handle_account_recovered(
                         title=title,
                         lines=lines,
                         event_type="session_recovered",
+                        template="green",
+                        event_time=now,
                     )
                 except Exception:
                     pass

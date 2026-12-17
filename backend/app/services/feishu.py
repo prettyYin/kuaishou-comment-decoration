@@ -54,6 +54,71 @@ def format_shanghai_time(dt: datetime | None) -> str:
     return aware_utc.astimezone(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def build_unified_feishu_card_payload(
+    *,
+    title: str,
+    template: str = "blue",
+    lines: list[str],
+    action_button: tuple[str, str] | None = None,
+    event_time: datetime | None = None,
+    footer_prefix: str = "红脉工坊",
+    secret: str | None = None,
+) -> dict[str, Any]:
+    """Build a unified Feishu interactive card payload without any @ mentions."""
+    body_md = "\n".join(lines) if lines else title
+    elements: list[dict[str, Any]] = [
+        {
+            "tag": "div",
+            "text": {"tag": "lark_md", "content": body_md},
+        }
+    ]
+    if action_button is not None and action_button[0].strip() and action_button[1].strip():
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": action_button[0].strip()},
+                        "type": "primary",
+                        "url": action_button[1].strip(),
+                    }
+                ],
+            }
+        )
+    elements.append({"tag": "hr"})
+    elements.append(
+        {
+            "tag": "note",
+            "elements": [
+                {
+                    "tag": "plain_text",
+                    "content": f"{footer_prefix} · {format_shanghai_time(event_time)}",
+                }
+            ],
+        }
+    )
+
+    payload: dict[str, Any] = {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "template": template,
+                "title": {"tag": "plain_text", "content": title},
+            },
+            "elements": elements,
+        },
+    }
+
+    if secret and secret.strip():
+        ts = str(int(time.time()))
+        payload["timestamp"] = ts
+        payload["sign"] = compute_feishu_sign(ts, secret.strip())
+
+    return payload
+
+
 def build_live_card_payload(
     event_type: str,
     *,
@@ -64,7 +129,7 @@ def build_live_card_payload(
     live_url: str,
     secret: str | None = None,
 ) -> dict[str, Any]:
-    """Build Feishu interactive card payload without any @ mentions."""
+    """Build Feishu interactive card payload for live room notifications."""
     if event_type == "live_start":
         title = f"开播提醒 · {anchor_name}"
         template = "green"
@@ -76,7 +141,7 @@ def build_live_card_payload(
         status_label = "下播"
         time_label = "下播时间"
     else:
-        title = f"通知测试 · {anchor_name}"
+        title = "通知测试"
         template = "blue"
         status_label = "测试推送"
         time_label = "测试时间"
@@ -84,49 +149,23 @@ def build_live_card_payload(
     formatted_time = format_shanghai_time(event_time)
     formatted_duration = format_duration_cn(duration_seconds)
 
-    body_md = (
-        f"**主播名称**：{anchor_name}\n"
-        f"**账号 ID**：{account_id}\n"
-        f"**状态**：{status_label}\n"
-        f"**{time_label}**：{formatted_time}\n"
-        f"**本场已播时长**：{formatted_duration}\n"
-        f"**直播间直达链接**：[{live_url}]({live_url})"
+    lines = [
+        f"**主播名称**：{anchor_name}",
+        f"**账号 ID**：{account_id}",
+        f"**状态**：{status_label}",
+        f"**{time_label}**：{formatted_time}",
+        f"**本场已播时长**：{formatted_duration}",
+        f"**直播间直达链接**：[{live_url}]({live_url})" if live_url else "**直播间直达链接**：暂无",
+    ]
+
+    return build_unified_feishu_card_payload(
+        title=title,
+        template=template,
+        lines=lines,
+        action_button=("直达直播间", live_url) if live_url else None,
+        event_time=event_time,
+        secret=secret,
     )
-
-    payload: dict[str, Any] = {
-        "msg_type": "interactive",
-        "card": {
-            "config": {"wide_screen_mode": True},
-            "header": {
-                "template": template,
-                "title": {"tag": "plain_text", "content": title},
-            },
-            "elements": [
-                {
-                    "tag": "div",
-                    "text": {"tag": "lark_md", "content": body_md},
-                },
-                {
-                    "tag": "action",
-                    "actions": [
-                        {
-                            "tag": "button",
-                            "text": {"tag": "plain_text", "content": "直达直播间"},
-                            "type": "primary",
-                            "url": live_url,
-                        }
-                    ],
-                },
-            ],
-        },
-    }
-
-    if secret and secret.strip():
-        ts = str(int(time.time()))
-        payload["timestamp"] = ts
-        payload["sign"] = compute_feishu_sign(ts, secret.strip())
-
-    return payload
 
 
 def send_to_webhook(
@@ -204,6 +243,16 @@ def send_to_webhook(
     return success, response_text
 
 
+def _infer_feishu_card_template(title: str) -> str:
+    if any(kw in title for kw in ("告警", "失效", "熔断", "异常", "失败", "不足")):
+        return "red"
+    if any(kw in title for kw in ("已恢复", "恢复", "成功")):
+        return "green"
+    if any(kw in title for kw in ("暂停", "下播", "提醒")):
+        return "orange"
+    return "blue"
+
+
 def send_group_text_notification(
     db: Session,
     group_id: int | None,
@@ -211,9 +260,12 @@ def send_group_text_notification(
     title: str,
     lines: list[str],
     event_type: str = "auto_packaging",
+    template: str | None = None,
+    action_button: tuple[str, str] | None = None,
+    event_time: datetime | None = None,
     http_client: httpx.Client | None = None,
 ) -> list[tuple[int, bool, str]]:
-    """Send a Feishu interactive card summary to all active webhooks in a group."""
+    """Send a unified Feishu interactive card summary to all active webhooks in a group."""
     if group_id is None:
         return []
     group = db.scalar(
@@ -223,34 +275,21 @@ def send_group_text_notification(
         return []
 
     results: list[tuple[int, bool, str]] = []
-    body_md = "\n".join(lines) if lines else title
-    template = "red" if ("熔断" in title or "异常" in title or "失败" in title) else "blue"
+    resolved_template = template or _infer_feishu_card_template(title)
 
     for webhook in group.webhooks:
         if not webhook.is_active:
             continue
         webhook_url = decrypt_str(webhook.webhook_url_encrypted)
         secret = decrypt_str(webhook.secret_encrypted) if webhook.secret_encrypted else None
-        payload: dict[str, Any] = {
-            "msg_type": "interactive",
-            "card": {
-                "config": {"wide_screen_mode": True},
-                "header": {
-                    "template": template,
-                    "title": {"tag": "plain_text", "content": title},
-                },
-                "elements": [
-                    {
-                        "tag": "div",
-                        "text": {"tag": "lark_md", "content": body_md},
-                    }
-                ],
-            },
-        }
-        if secret and secret.strip():
-            ts = str(int(time.time()))
-            payload["timestamp"] = ts
-            payload["sign"] = compute_feishu_sign(ts, secret.strip())
+        payload = build_unified_feishu_card_payload(
+            title=title,
+            template=resolved_template,
+            lines=lines,
+            action_button=action_button,
+            event_time=event_time,
+            secret=secret,
+        )
 
         own_client = http_client is None
         client: httpx.Client | None = None

@@ -968,6 +968,43 @@ def fetch_video_like_count_from_short_url(
     return None
 
 
+def _sync_manual_order_balance_alert(
+    db: Session,
+    *,
+    order: PackagingOrder,
+    http_client: httpx.Client | None = None,
+) -> None:
+    """Trigger unified global Feishu balance alert on manual balance failure, or reset on success."""
+    if order.auto_rule_id is not None:
+        return
+    try:
+        from app.services.auto_packaging import (
+            _fetch_yunyeka_balance,
+            _get_balance_alert_sent,
+            _set_balance_alert_sent,
+            notify_global_yunyeka_balance_low,
+        )
+
+        if order.status == "failed":
+            err_msg = str(order.error_message or "")
+            is_bal, reason = yunyeka_svc._is_balance_or_auth_error(err_msg)
+            if is_bal and reason == "exhausted":
+                bal = _fetch_yunyeka_balance(db, http_client=http_client)
+                notify_global_yunyeka_balance_low(
+                    db,
+                    balance=bal,
+                    required_amount=order.order_price or Decimal("0"),
+                    paused_count=0,
+                    source="manual",
+                    http_client=http_client,
+                )
+        elif order.status in ("processing", "completed") and _get_balance_alert_sent(db):
+            _set_balance_alert_sent(db, False)
+            db.commit()
+    except Exception:
+        logger.debug("Manual order balance alert sync skipped", exc_info=True)
+
+
 def create_packaging_order(
     db: Session,
     *,
@@ -1206,6 +1243,7 @@ def create_packaging_order(
             ensure_comment_poll_task_for_order(db, order)
         if auto_tag:
             _tag_material_once_if_needed(db, material, http_client=http_client)
+        _sync_manual_order_balance_alert(db, order=order, http_client=http_client)
         return order
     except Exception as exc:
         # On failure: mark failed and DO NOT burn comment use_count
@@ -1213,6 +1251,7 @@ def create_packaging_order(
         order.error_message = str(exc)[:2000]
         db.commit()
         db.refresh(order)
+        _sync_manual_order_balance_alert(db, order=order, http_client=http_client)
         return order
 
 
@@ -1577,6 +1616,8 @@ def create_packaging_orders_concurrent(
         db.commit()
     for job in pending_jobs:
         db.refresh(job["order"])
+    for job in pending_jobs:
+        _sync_manual_order_balance_alert(db, order=job["order"], http_client=http_client)
     return results
 
 
