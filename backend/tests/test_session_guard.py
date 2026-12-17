@@ -409,8 +409,8 @@ def test_new_features_rbac_enforcement(
         == 403
     )
 
-    # Viewer can read announcements
-    assert client.get("/api/v1/announcements", headers=v_headers).status_code == 200
+    # Pure viewer is blocked from reading announcements
+    assert client.get("/api/v1/announcements", headers=v_headers).status_code == 403
 
     # Super admin can read/update session alert config & create/delete announcement
     r_get = client.get("/api/v1/system/session-alert-config", headers=a_headers)

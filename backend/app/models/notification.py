@@ -105,3 +105,32 @@ class AnnouncementRead(Base):
     read_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow_naive, nullable=False
     )
+
+
+class InAppNotificationRead(Base):
+    __tablename__ = "in_app_notification_reads"
+    __table_args__ = (
+        UniqueConstraint(
+            "notification_id",
+            "user_id",
+            name="uq_in_app_notif_reads_notif_user",
+        ),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[BigIntPK]
+    notification_id: Mapped[int] = mapped_column(
+        BigIntType,
+        ForeignKey("in_app_notifications.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        BigIntType,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    read_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow_naive, nullable=False
+    )

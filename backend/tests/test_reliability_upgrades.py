@@ -585,15 +585,14 @@ def test_completed_order_notification_scoped_to_creator_user(
     assert r_op.status_code == 200
     assert any(n["id"] == notif.id for n in r_op.json()["items"])
 
-    # Another non-admin user does NOT see it
+    # Pure viewer is blocked from notifications (403)
     r_view = client.get("/api/v1/notifications", headers=viewer_headers)
-    assert r_view.status_code == 200
-    assert all(n["id"] != notif.id for n in r_view.json()["items"])
+    assert r_view.status_code == 403
 
-    # Super admin sees all
+    # Super admin does NOT see another user's personal notification
     r_sa = client.get("/api/v1/notifications", headers=super_admin_headers)
     assert r_sa.status_code == 200
-    assert any(n["id"] == notif.id for n in r_sa.json()["items"])
+    assert all(n["id"] != notif.id for n in r_sa.json()["items"])
 
 
 def test_sibling_scan_exceeding_8_and_persisted_hot_adv(

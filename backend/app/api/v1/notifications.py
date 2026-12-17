@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import assert_not_pure_viewer, get_current_user, get_db, is_admin_or_super
+from app.api.deps import assert_not_pure_viewer, get_current_user, get_db
 from app.models.auth import User
 from app.models.base import utcnow_naive
-from app.models.notification import InAppNotification
+from app.models.notification import InAppNotification, InAppNotificationRead
 from app.schemas.common import MessageResponse
 from app.schemas.notification import (
     InAppNotificationListResponse,
@@ -21,9 +23,39 @@ router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
 def _visibility_filter(current_user: User):
-    if is_admin_or_super(current_user):
-        return None
-    return InAppNotification.user_id == current_user.id
+    return or_(
+        InAppNotification.user_id == current_user.id,
+        InAppNotification.user_id.is_(None),
+    )
+
+
+def _broadcast_read_exists(current_user: User):
+    return exists(
+        select(1).where(
+            InAppNotificationRead.notification_id == InAppNotification.id,
+            InAppNotificationRead.user_id == current_user.id,
+        )
+    )
+
+
+def _is_read_expr(current_user: User):
+    return or_(
+        InAppNotification.is_read.is_(True),
+        and_(
+            InAppNotification.user_id.is_(None),
+            _broadcast_read_exists(current_user),
+        ),
+    )
+
+
+def _is_unread_expr(current_user: User):
+    return and_(
+        InAppNotification.is_read.is_(False),
+        or_(
+            InAppNotification.user_id.is_not(None),
+            ~_broadcast_read_exists(current_user),
+        ),
+    )
 
 
 @router.get("", response_model=InAppNotificationListResponse)
@@ -39,23 +71,20 @@ def list_notifications(
 ) -> InAppNotificationListResponse:
     assert_not_pure_viewer(current_user, "访客账号无权查看站内通知")
     vis = _visibility_filter(current_user)
-    stmt = select(InAppNotification)
-    count_stmt = select(func.count(InAppNotification.id))
-    unread_stmt = select(func.count(InAppNotification.id)).where(
-        InAppNotification.is_read.is_(False)
-    )
-    if vis is not None:
-        stmt = stmt.where(vis)
-        count_stmt = count_stmt.where(vis)
-        unread_stmt = unread_stmt.where(vis)
+    unread_expr = _is_unread_expr(current_user)
+    read_expr = _is_read_expr(current_user)
+
+    stmt = select(InAppNotification).where(vis)
+    count_stmt = select(func.count(InAppNotification.id)).where(vis)
+    unread_stmt = select(func.count(InAppNotification.id)).where(vis, unread_expr)
 
     rs_norm = (read_status or "").strip().lower()
     if unread_only or rs_norm == "unread":
-        stmt = stmt.where(InAppNotification.is_read.is_(False))
-        count_stmt = count_stmt.where(InAppNotification.is_read.is_(False))
+        stmt = stmt.where(unread_expr)
+        count_stmt = count_stmt.where(unread_expr)
     elif rs_norm == "read":
-        stmt = stmt.where(InAppNotification.is_read.is_(True))
-        count_stmt = count_stmt.where(InAppNotification.is_read.is_(True))
+        stmt = stmt.where(read_expr)
+        count_stmt = count_stmt.where(read_expr)
 
     if category and category.strip():
         cat = category.strip()
@@ -80,8 +109,28 @@ def list_notifications(
             .limit(page_size)
         ).all()
     )
+
+    broadcast_ids = [r.id for r in rows if r.user_id is None]
+    broadcast_read_map: dict[int, datetime] = {}
+    if broadcast_ids:
+        read_rows = db.scalars(
+            select(InAppNotificationRead).where(
+                InAppNotificationRead.user_id == current_user.id,
+                InAppNotificationRead.notification_id.in_(broadcast_ids),
+            )
+        ).all()
+        broadcast_read_map = {rr.notification_id: rr.read_at for rr in read_rows}
+
+    items: list[InAppNotificationOut] = []
+    for r in rows:
+        out = InAppNotificationOut.model_validate(r)
+        if r.user_id is None and r.id in broadcast_read_map:
+            out.is_read = True
+            out.read_at = broadcast_read_map[r.id]
+        items.append(out)
+
     return InAppNotificationListResponse(
-        items=[InAppNotificationOut.model_validate(r) for r in rows],
+        items=items,
         total=total,
         unread_count=unread_count,
         page=page,
@@ -95,12 +144,10 @@ def get_unread_notification_count(
     db: Session = Depends(get_db),
 ) -> UnreadCountResponse:
     assert_not_pure_viewer(current_user, "访客账号无权查看站内通知")
-    vis = _visibility_filter(current_user)
     stmt = select(func.count(InAppNotification.id)).where(
-        InAppNotification.is_read.is_(False)
+        _visibility_filter(current_user),
+        _is_unread_expr(current_user),
     )
-    if vis is not None:
-        stmt = stmt.where(vis)
     return UnreadCountResponse(unread_count=int(db.scalar(stmt) or 0))
 
 
@@ -111,13 +158,44 @@ def mark_notification_read(
     db: Session = Depends(get_db),
 ) -> InAppNotificationOut:
     assert_not_pure_viewer(current_user, "访客账号无权操作站内通知")
-    vis = _visibility_filter(current_user)
-    stmt = select(InAppNotification).where(InAppNotification.id == notification_id)
-    if vis is not None:
-        stmt = stmt.where(vis)
+    stmt = select(InAppNotification).where(
+        InAppNotification.id == notification_id,
+        _visibility_filter(current_user),
+    )
     item = db.scalar(stmt)
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="站内通知不存在")
+
+    if item.user_id is None:
+        existing = db.scalar(
+            select(InAppNotificationRead).where(
+                InAppNotificationRead.notification_id == item.id,
+                InAppNotificationRead.user_id == current_user.id,
+            )
+        )
+        if existing is None and not item.is_read:
+            existing = InAppNotificationRead(
+                notification_id=item.id,
+                user_id=current_user.id,
+                read_at=utcnow_naive(),
+            )
+            db.add(existing)
+            try:
+                db.commit()
+                db.refresh(existing)
+            except IntegrityError:
+                db.rollback()
+                existing = db.scalar(
+                    select(InAppNotificationRead).where(
+                        InAppNotificationRead.notification_id == item.id,
+                        InAppNotificationRead.user_id == current_user.id,
+                    )
+                )
+        out = InAppNotificationOut.model_validate(item)
+        out.is_read = True
+        out.read_at = existing.read_at if existing is not None else item.read_at
+        return out
+
     if not item.is_read:
         item.is_read = True
         item.read_at = utcnow_naive()
@@ -132,14 +210,54 @@ def mark_all_notifications_read(
     db: Session = Depends(get_db),
 ) -> MessageResponse:
     assert_not_pure_viewer(current_user, "访客账号无权操作站内通知")
-    vis = _visibility_filter(current_user)
-    stmt = (
+    now = utcnow_naive()
+    personal_stmt = (
         update(InAppNotification)
-        .where(InAppNotification.is_read.is_(False))
-        .values(is_read=True, read_at=utcnow_naive())
+        .where(
+            InAppNotification.user_id == current_user.id,
+            InAppNotification.is_read.is_(False),
+        )
+        .values(is_read=True, read_at=now)
     )
-    if vis is not None:
-        stmt = stmt.where(vis)
-    db.execute(stmt)
-    db.commit()
+    db.execute(personal_stmt)
+
+    unread_broadcast_ids = list(
+        db.scalars(
+            select(InAppNotification.id).where(
+                InAppNotification.user_id.is_(None),
+                InAppNotification.is_read.is_(False),
+                ~_broadcast_read_exists(current_user),
+            )
+        ).all()
+    )
+    for nid in unread_broadcast_ids:
+        db.add(
+            InAppNotificationRead(
+                notification_id=nid,
+                user_id=current_user.id,
+                read_at=now,
+            )
+        )
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        db.execute(personal_stmt)
+        for nid in unread_broadcast_ids:
+            exists_row = db.scalar(
+                select(InAppNotificationRead.id).where(
+                    InAppNotificationRead.notification_id == nid,
+                    InAppNotificationRead.user_id == current_user.id,
+                )
+            )
+            if exists_row is None:
+                db.add(
+                    InAppNotificationRead(
+                        notification_id=nid,
+                        user_id=current_user.id,
+                        read_at=now,
+                    )
+                )
+        db.commit()
     return MessageResponse(message="已将全部通知标记为已读")

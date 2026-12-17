@@ -40,9 +40,9 @@ def list_announcements(
 
     read_ids = set(
         db.scalars(
-            select(AnnouncementRead.announcement_id).where(
-                AnnouncementRead.user_id == current_user.id
-            )
+            select(AnnouncementRead.announcement_id)
+            .join(Announcement, Announcement.id == AnnouncementRead.announcement_id)
+            .where(AnnouncementRead.user_id == current_user.id)
         ).all()
     )
     total_all = int(db.scalar(select(func.count(Announcement.id))) or 0)
@@ -64,9 +64,9 @@ def get_announcement_unread_count(
     total = int(db.scalar(select(func.count(Announcement.id))) or 0)
     read_cnt = int(
         db.scalar(
-            select(func.count(AnnouncementRead.id)).where(
-                AnnouncementRead.user_id == current_user.id
-            )
+            select(func.count(AnnouncementRead.id))
+            .join(Announcement, Announcement.id == AnnouncementRead.announcement_id)
+            .where(AnnouncementRead.user_id == current_user.id)
         )
         or 0
     )
@@ -147,7 +147,7 @@ def mark_announcement_read(
     current_user: User = Depends(require_permissions("announcement:read")),
     db: Session = Depends(get_db),
 ) -> MessageResponse:
-    item = db.get(Announcement, announcement_id)
+    item = get_active(db, Announcement, announcement_id)
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="公告不存在")
     exists = db.scalar(
@@ -170,9 +170,9 @@ def mark_all_announcements_read(
     all_ids = db.scalars(select(Announcement.id)).all()
     read_ids = set(
         db.scalars(
-            select(AnnouncementRead.announcement_id).where(
-                AnnouncementRead.user_id == current_user.id
-            )
+            select(AnnouncementRead.announcement_id)
+            .join(Announcement, Announcement.id == AnnouncementRead.announcement_id)
+            .where(AnnouncementRead.user_id == current_user.id)
         ).all()
     )
     for aid in all_ids:

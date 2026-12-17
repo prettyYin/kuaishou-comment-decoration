@@ -17,7 +17,12 @@ from app.models.live import (
     LiveRoom,
     LiveStatusLog,
 )
-from app.models.notification import Announcement, AnnouncementRead, InAppNotification
+from app.models.notification import (
+    Announcement,
+    AnnouncementRead,
+    InAppNotification,
+    InAppNotificationRead,
+)
 from app.models.packaging import (
     AutoPackagingQueueItem,
     AutoPackagingRule,
@@ -78,4 +83,5 @@ __all__ = [
     "Announcement",
     "AnnouncementRead",
     "InAppNotification",
+    "InAppNotificationRead",
 ]
