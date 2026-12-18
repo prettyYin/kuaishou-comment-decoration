@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FileSearch, RefreshCw, Search } from "lucide-react";
+import { DateRangePicker } from "@/components/DateRangePicker";
 import { GlassCard } from "@/components/GlassCard";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toast";
@@ -29,7 +30,10 @@ const RESOURCE_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "materials", label: "素材台账" },
   { value: "comments", label: "包装内容库" },
   { value: "packaging", label: "包装订单与嗨创" },
+  { value: "automation", label: "自动化包装规则" },
   { value: "visibility", label: "视频可见性" },
+  { value: "announcements", label: "公告与更新日志" },
+  { value: "notifications", label: "站内通知" },
   { value: "system", label: "系统配置与凭据" },
 ];
 
@@ -48,20 +52,6 @@ export function AuditLogsPage() {
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 25;
-
-  const dateFromRef = useRef<HTMLInputElement | null>(null);
-  const dateToRef = useRef<HTMLInputElement | null>(null);
-
-  const openDatePicker = (ref: React.RefObject<HTMLInputElement | null>) => {
-    const el = ref.current;
-    if (!el) return;
-    try {
-      el.showPicker?.();
-    } catch {
-      // ignore on browsers/environments where showPicker throws
-    }
-    el.focus();
-  };
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -161,38 +151,17 @@ export function AuditLogsPage() {
               </option>
             ))}
           </select>
-          <div
-            onClick={() => openDatePicker(dateFromRef)}
-            className="cursor-pointer rounded-xl"
-          >
-            <input
-              ref={dateFromRef}
-              type="date"
-              aria-label="开始日期"
-              value={dateFrom}
-              onClick={() => openDatePicker(dateFromRef)}
-              onChange={(e) => {
-                setDateFrom(e.target.value);
+          <div className="sm:col-span-2 lg:col-span-2">
+            <DateRangePicker
+              startDate={dateFrom}
+              endDate={dateTo}
+              maxDays={null}
+              placeholder="选择操作时间范围"
+              onChange={(s, e) => {
+                setDateFrom(s);
+                setDateTo(e);
                 setPage(1);
               }}
-              className="w-full px-3 py-2 rounded-xl theme-input text-xs cursor-pointer"
-            />
-          </div>
-          <div
-            onClick={() => openDatePicker(dateToRef)}
-            className="cursor-pointer rounded-xl"
-          >
-            <input
-              ref={dateToRef}
-              type="date"
-              aria-label="结束日期"
-              value={dateTo}
-              onClick={() => openDatePicker(dateToRef)}
-              onChange={(e) => {
-                setDateTo(e.target.value);
-                setPage(1);
-              }}
-              className="w-full px-3 py-2 rounded-xl theme-input text-xs cursor-pointer"
             />
           </div>
         </div>

@@ -556,11 +556,6 @@ export function NotificationBell() {
         createPortal(
           <div
             className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
-            onMouseDown={(e) => {
-              if (e.target === e.currentTarget) {
-                setHistoryOpen(false);
-              }
-            }}
           >
             <div className="w-[780px] max-w-[calc(100vw-32px)] max-h-[85vh] flex flex-col rounded-2xl bg-[var(--modal-bg)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
               {/* Modal Header */}

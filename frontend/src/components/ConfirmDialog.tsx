@@ -78,13 +78,11 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       {state?.open && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-[fadeIn_120ms_ease-out]"
-          onClick={() => settle(false)}
           role="dialog"
           aria-modal="true"
         >
           <div
             className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3">
               <div className="flex items-center gap-3">

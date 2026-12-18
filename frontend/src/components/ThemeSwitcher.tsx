@@ -89,14 +89,12 @@ export function ThemeSwitcher({ variant = "sidebar", className = "" }: ThemeSwit
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[var(--backdrop-bg)] backdrop-blur-md"
-                onClick={() => setOpen(false)}
               >
                 <motion.div
                   initial={{ opacity: 0, scale: 0.95, y: 10 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.95, y: 10 }}
                   transition={{ type: "spring", stiffness: 320, damping: 28 }}
-                  onClick={(e) => e.stopPropagation()}
                   role="dialog"
                   aria-modal="true"
                   aria-label="护眼配色主题切换"

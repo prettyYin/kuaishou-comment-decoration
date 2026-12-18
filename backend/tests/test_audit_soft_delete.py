@@ -440,3 +440,95 @@ def test_visibility_logs_rbac_isolation_and_operator_name(
     assert r_adm.status_code == 200
     adm_pids = {x["photo_id"] for x in r_adm.json()["items"]}
     assert {"5200000000000000101", "5200000000000000102"}.issubset(adm_pids)
+
+
+def test_audit_labels_for_automation_announcements_notifications_and_skip_read_acks(
+    client,
+    db_session: Session,
+    super_admin_token: str,
+) -> None:
+    from app.core.audit import RESOURCE_TYPE_LABELS, resolve_audit_action_label
+    from app.models.auth import AuditLog
+    from app.models.notification import InAppNotification
+
+    assert RESOURCE_TYPE_LABELS["automation"] == "自动化包装规则"
+    assert RESOURCE_TYPE_LABELS["announcements"] == "公告与更新日志"
+    assert RESOURCE_TYPE_LABELS["notifications"] == "站内通知"
+
+    assert resolve_audit_action_label("POST", "/api/v1/automation/rules", "post") == "新建自动化包装规则"
+    assert resolve_audit_action_label("PUT", "/api/v1/automation/rules/1", "put") == "编辑自动化包装规则"
+    assert resolve_audit_action_label("DELETE", "/api/v1/automation/rules/1", "delete") == "删除自动化包装规则"
+    assert (
+        resolve_audit_action_label(
+            "PATCH", "/api/v1/automation/rules/1/toggle", "patch", {"body": {"enabled": True}}
+        )
+        == "开启自动化包装规则"
+    )
+    assert (
+        resolve_audit_action_label(
+            "PATCH", "/api/v1/automation/rules/1/toggle", "patch", {"body": {"enabled": False}}
+        )
+        == "暂停自动化包装规则"
+    )
+    assert resolve_audit_action_label("POST", "/api/v1/automation/rules/1/dry-run", "post") == "试运行预览自动化规则"
+    assert resolve_audit_action_label("POST", "/api/v1/automation/rules/1/run-now", "post") == "立即执行自动化规则"
+
+    assert (
+        resolve_audit_action_label(
+            "POST", "/api/v1/announcements", "post", {"body": {"category": "announcement"}}
+        )
+        == "发布站内公告"
+    )
+    assert (
+        resolve_audit_action_label(
+            "POST", "/api/v1/announcements", "post", {"body": {"category": "changelog"}}
+        )
+        == "发布版本更新日志"
+    )
+    assert resolve_audit_action_label("DELETE", "/api/v1/announcements/5", "delete") == "删除站内公告"
+    assert resolve_audit_action_label("POST", "/api/v1/announcements/5/read", "post") == "标记公告已读"
+    assert resolve_audit_action_label("POST", "/api/v1/announcements/read-all", "post") == "全部标记公告已读"
+    assert resolve_audit_action_label("POST", "/api/v1/notifications/9/read", "post") == "标记站内通知已读"
+    assert resolve_audit_action_label("POST", "/api/v1/notifications/read-all", "post") == "全部标记站内通知已读"
+
+    headers = {"Authorization": f"Bearer {super_admin_token}"}
+    notif = InAppNotification(
+        category="system_notice",
+        level="info",
+        title="测试通知",
+        content="内容",
+        user_id=None,
+        is_read=False,
+    )
+    db_session.add(notif)
+    db_session.commit()
+    db_session.refresh(notif)
+
+    r_ann = client.post(
+        "/api/v1/announcements",
+        headers=headers,
+        json={"title": "中文审计公告", "content": "正文", "category": "announcement"},
+    )
+    assert r_ann.status_code == 201
+    ann_id = r_ann.json()["id"]
+
+    before_cnt = len(db_session.scalars(select(AuditLog)).all())
+
+    assert client.post(f"/api/v1/notifications/{notif.id}/read", headers=headers).status_code == 200
+    assert client.post("/api/v1/notifications/read-all", headers=headers).status_code == 200
+    assert client.post(f"/api/v1/announcements/{ann_id}/read", headers=headers).status_code == 200
+    assert client.post("/api/v1/announcements/read-all", headers=headers).status_code == 200
+
+    after_cnt = len(db_session.scalars(select(AuditLog)).all())
+    assert after_cnt == before_cnt
+
+    r_logs = client.get(
+        "/api/v1/audit/logs",
+        params={"resource_type": "announcements"},
+        headers=headers,
+    )
+    assert r_logs.status_code == 200
+    items = r_logs.json()["items"]
+    assert len(items) >= 1
+    assert items[0]["resource_label"] == "公告与更新日志"
+    assert "发布站内公告「中文审计公告」" == items[0]["action_description"]

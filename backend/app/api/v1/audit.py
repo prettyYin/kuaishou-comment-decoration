@@ -60,6 +60,8 @@ def _build_action_filter(raw_action: str):
                     "/api/v1/comments/items",
                     "/api/v1/visibility/accounts",
                     "/api/v1/system/kuaishou-accounts/bind",
+                    "/api/v1/automation/rules",
+                    "/api/v1/announcements",
                 ]
             )
             | AuditLog.path.like("/api/v1/brands/%/spus")
@@ -87,6 +89,7 @@ def _build_action_filter(raw_action: str):
             | (AuditLog.path == "/api/v1/visibility/accounts/qr-session")
             | AuditLog.path.like("/api/v1/system/web-login/%")
             | AuditLog.path.like("/api/v1/system/kuaishou-oauth/%")
+            | AuditLog.path.like("/api/v1/automation/rules/%/dry-run")
         )
     if act == "business_exec":
         return (AuditLog.method == "POST") & (
@@ -97,6 +100,7 @@ def _build_action_filter(raw_action: str):
             | AuditLog.path.like("%/refund")
             | AuditLog.path.like("%/rename")
             | (AuditLog.path == "/api/v1/visibility/batch-update")
+            | AuditLog.path.like("/api/v1/automation/rules/%/run-now")
         )
     return AuditLog.action.ilike(f"%{_escape_like(act)}%", escape="\\")
 

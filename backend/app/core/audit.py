@@ -24,7 +24,10 @@ RESOURCE_TYPE_LABELS: dict[str, str] = {
     "materials": "素材台账",
     "comments": "包装内容库",
     "packaging": "包装订单与嗨创",
+    "automation": "自动化包装规则",
     "visibility": "视频可见性",
+    "announcements": "公告与更新日志",
+    "notifications": "站内通知",
     "system": "系统配置与凭据",
 }
 
@@ -207,6 +210,45 @@ def resolve_audit_action_label(
         if len(sub) == 4 and sub[1] == "orders" and sub[3] == "retry-match" and m == "POST":
             return "重试匹配失败评论订单"
 
+    elif mod == "automation":
+        if sub == ["automation", "rules"] and m == "POST":
+            return "新建自动化包装规则"
+        if len(sub) == 3 and sub[1] == "rules":
+            if m == "PUT":
+                return "编辑自动化包装规则"
+            if m == "DELETE":
+                return "删除自动化包装规则"
+        if len(sub) == 4 and sub[1] == "rules" and sub[3] == "toggle" and m == "PATCH":
+            body = (request_summary or {}).get("body")
+            if isinstance(body, dict) and "enabled" in body:
+                return "开启自动化包装规则" if body.get("enabled") else "暂停自动化包装规则"
+            return "切换自动化规则状态"
+        if len(sub) == 4 and sub[1] == "rules" and sub[3] == "dry-run" and m == "POST":
+            return "试运行预览自动化规则"
+        if len(sub) == 4 and sub[1] == "rules" and sub[3] == "run-now" and m == "POST":
+            return "立即执行自动化规则"
+
+    elif mod == "announcements":
+        body = (request_summary or {}).get("body")
+        is_changelog = isinstance(body, dict) and body.get("category") == "changelog"
+        if sub == ["announcements"] and m == "POST":
+            return "发布版本更新日志" if is_changelog else "发布站内公告"
+        if len(sub) == 2:
+            if m == "PUT":
+                return "编辑版本更新日志" if is_changelog else "编辑站内公告"
+            if m == "DELETE":
+                return "删除站内公告"
+        if sub == ["announcements", "read-all"] and m == "POST":
+            return "全部标记公告已读"
+        if len(sub) == 3 and sub[2] == "read" and m == "POST":
+            return "标记公告已读"
+
+    elif mod == "notifications":
+        if sub == ["notifications", "read-all"] and m == "POST":
+            return "全部标记站内通知已读"
+        if len(sub) == 3 and sub[2] == "read" and m == "POST":
+            return "标记站内通知已读"
+
     elif mod == "visibility":
         if sub == ["visibility", "accounts"] and m == "POST":
             return "绑定创作者账号"
@@ -302,7 +344,7 @@ def extract_audit_target_name(
         sources.append(response_summary)
 
     for src in sources:
-        for key in ("name", "account_name", "anchor_name", "label", "display_name", "username", "goods_name"):
+        for key in ("name", "title", "account_name", "anchor_name", "label", "display_name", "username", "goods_name"):
             val = src.get(key)
             if isinstance(val, str):
                 cleaned = val.strip()
@@ -445,6 +487,18 @@ def record_audit_log(
     return entry
 
 
+def _should_skip_audit_logging(method: str, path: str) -> bool:
+    if (method or "").upper() != "POST":
+        return False
+    parts = [p for p in (path or "").split("/") if p]
+    sub = parts[2:] if len(parts) >= 2 and parts[0] == "api" and parts[1] == "v1" else parts
+    if not sub:
+        return False
+    if sub[0] in ("notifications", "announcements"):
+        return sub == [sub[0], "read-all"] or (len(sub) == 3 and sub[2] == "read")
+    return False
+
+
 class AuditMiddleware(BaseHTTPMiddleware):
     """Automatically log all mutating /api/v1/* requests with sanitized payloads."""
 
@@ -453,7 +507,11 @@ class AuditMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        if request.method not in self.MUTATING_METHODS or not request.url.path.startswith("/api/v1"):
+        if (
+            request.method not in self.MUTATING_METHODS
+            or not request.url.path.startswith("/api/v1")
+            or _should_skip_audit_logging(request.method, request.url.path)
+        ):
             return await call_next(request)
 
         content_type = (request.headers.get("content-type") or "").lower()
