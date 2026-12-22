@@ -26,6 +26,7 @@ export interface ClipSource {
 }
 export interface ClipDetail extends ClipSource {
   engine: string
+  script_enabled: boolean
   frame_times_ms: number[]
   cuts: number[]
   original_cuts: number[]
@@ -36,6 +37,24 @@ export interface ThumbnailIndex {
   frames: number[];
   columns: number;
   rows: number;
+}
+export type AudioTrack = "original" | "vocals" | "music";
+export interface ScriptLine {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  origin: "audio" | "matched" | "confirmed" | "screen";
+  edit: string | null;
+}
+export interface ClipScript {
+  job_id: number;
+  status: ClipSource["status"];
+  progress: number;
+  error: string | null;
+  revision: number;
+  separated: boolean;
+  ocr: boolean;
+  lines: ScriptLine[];
 }
 export interface ClipExport {
   id:number
@@ -99,6 +118,13 @@ export const clipApi = {
   list: (params: Record<string, number | string | undefined>, signal?: AbortSignal) =>
     apiRequest<PaginatedResponse<ClipSource>>(`${path}/sources`, { params, signal }),
   detail: (id: number) => api.get<ClipDetail>(source(id)),
+  script: (id: number, signal?: AbortSignal) =>
+    apiRequest<ClipScript>(source(id) + "/script", { signal }),
+  retryScript: (id: number) => api.post<ClipScript>(source(id) + "/script/retry"),
+  editLine: (id: number, script: ClipScript, index: number, text: string | null) =>
+    api.patch<ClipScript>(source(id) + "/script", { job_id: script.job_id, revision: script.revision, index, text }),
+  scriptTrack: (id: number, track: Exclude<AudioTrack, "original">, signal: AbortSignal) =>
+    binary(source(id) + "/script/tracks/" + track, signal),
   groups: (id: number, signal?: AbortSignal) =>
     apiRequest<Recommendations>(source(id) + "/recommendations", { signal }),
   regroup: (id: number, version: number) =>

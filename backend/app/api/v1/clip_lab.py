@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
@@ -22,7 +22,7 @@ from app.models import (
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
-    ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
+    ClipLineEdit, ClipScriptOut, ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
 from app.services.clip_groups import MIN_SECONDS, reused
 from app.services.clip_actions import material_groups
@@ -202,6 +202,7 @@ def detail(source_id: int, db: DB, user: Reader) -> ClipDetail:
         **_summary(row).model_dump(), frame_times_ms=times, version=source.version,
         cuts=revision.cuts if revision else [], original_cuts=original or [],
         confirmed_cuts=confirmed, engine=(source.stream_info or {}).get("engine", ""),
+        script_enabled=settings.CLIP_SCRIPTS,
     )
 
 
@@ -285,6 +286,69 @@ def save_cuts(source_id: int, payload: ClipCutsIn, db: DB, user: Editor) -> Clip
     ))
     db.commit()
     return detail(source_id, db, user)
+
+
+def _script_job(db: Session, user: User, source_id: int):
+    source = _one(db, user, source_id, ready=True)[0]
+    if not settings.CLIP_SCRIPTS:
+        raise HTTPException(404, "未启用口播稿")
+    job = db.scalar(select(ClipJob).where(ClipJob.source_id == source_id, ClipJob.kind == "script")
+                    .order_by(ClipJob.id.desc()).limit(1))
+    if job is None:
+        raise HTTPException(404, "口播稿任务未创建")
+    return source, job
+
+
+def _script_out(job: ClipJob) -> ClipScriptOut:
+    return ClipScriptOut(job_id=job.id, status=job.status, progress=job.progress, error=job.error,
+                         **(job.result if job.status == "ready" else {}))
+
+
+@router.get("/sources/{source_id}/script")
+def script(source_id: int, db: DB, user: Reader) -> ClipScriptOut:
+    return _script_out(_script_job(db, user, source_id)[1])
+
+
+@router.get("/sources/{source_id}/script/tracks/{track}")
+def script_track(source_id: int, track: Literal["vocals", "music"], db: DB, user: Reader) -> FileResponse:
+    from app.services.clip_script import ENGINE
+
+    source, job = _script_job(db, user, source_id)
+    if job.status != "ready" or not job.result["separated"]:
+        raise HTTPException(404, "分轨暂不可用")
+    return _media(source, f"{ENGINE}/{track}.m4a", "audio/mp4")
+
+
+@router.post("/sources/{source_id}/script/retry")
+def retry_script(source_id: int, db: DB, user: Editor) -> ClipScriptOut:
+    _, job = _script_job(db, user, source_id)
+    changed = db.execute(update(ClipJob).where(ClipJob.id == job.id, ClipJob.status == "failed")
+                         .values(status="queued", progress=0, error=None))
+    if not changed.rowcount:
+        raise HTTPException(409, "只能重试失败的口播稿任务")
+    db.commit()
+    return _script_out(job)
+
+
+@router.patch("/sources/{source_id}/script")
+def edit_script(source_id: int, payload: ClipLineEdit, db: DB, user: Editor) -> ClipScriptOut:
+    _, job = _script_job(db, user, source_id)
+    if (job.id != payload.job_id or job.status != "ready" or job.result["revision"] != payload.revision
+            or payload.index >= len(job.result["lines"])):
+        raise HTTPException(409, "口播稿已更新，请重新读取")
+    # Retain the machine result. Creative edits never enter the recognition inputs.
+    lines = list(job.result["lines"])
+    lines[payload.index] = {**lines[payload.index], "edit": payload.text}
+    result = {**job.result, "revision": payload.revision + 1, "lines": lines}
+    changed = db.execute(update(ClipJob).where(
+        ClipJob.id == job.id, ClipJob.status == "ready",
+        ClipJob.result["revision"].as_integer() == payload.revision,
+    ).values(result=result).execution_options(synchronize_session=False))
+    if not changed.rowcount:
+        raise HTTPException(409, "口播稿已更新，请重新读取")
+    db.commit()
+    db.refresh(job)
+    return _script_out(job)
 
 
 def _group_job(db: Session, source_id: int):

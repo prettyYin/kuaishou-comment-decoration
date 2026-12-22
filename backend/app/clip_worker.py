@@ -50,6 +50,19 @@ def backfill_groups() -> None:
             _auto_group(db, source, revision)
 
 
+def backfill_scripts() -> None:
+    """One script per original. Changing the shot boundaries never invalidates dialogue."""
+    if not settings.CLIP_SCRIPTS:
+        return
+    with database.SessionLocal.begin() as db:
+        missing = select(ClipSource.id, ClipSource.created_by).where(
+            ClipSource.work_key.is_not(None), ClipSource.deleted_at.is_(None),
+            ~select(ClipJob.id).where(ClipJob.source_id == ClipSource.id, ClipJob.kind == "script").exists(),
+        )
+        for sid, creator in db.execute(missing):
+            db.add(ClipJob(source_id=sid, kind="script", created_by=creator))
+
+
 def _thumbnail_backlog():
     """One source per idle turn. Release the database before starting FFmpeg."""
     with database.SessionLocal() as db:
@@ -72,7 +85,7 @@ def _claim() -> tuple[int, int] | None:
     with database.SessionLocal() as db:
         row = db.execute(
             select(ClipJob.id, ClipJob.attempt).where(available)
-            .order_by(ClipJob.kind == "recommend", ClipJob.id).limit(1)
+            .order_by(ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
         ).first()
         if row is None:
             return None
@@ -172,6 +185,15 @@ def _execute(job_id: int, attempt: int) -> dict:
         revision = db.get(ClipRevision, job.revision_id) if job.revision_id else None
         db.expunge_all()
 
+    if job.kind == "script":
+        from app.services.clip_script import analyze as transcribe
+
+        if not source.work_key or source.deleted_at is not None:
+            raise ValueError("找不到口播稿对应的成片")
+        times = read_times(source.work_key) + [source.stream_info["duration_ms"]]
+        terms = media_path(f"ScriptExamples/{source.brand_id}/{source.spu_id}/terms.json")
+        return transcribe(media_path(source.work_key), times, source.stream_info["has_audio"], progress, terms)
+
     if job.kind == "recommend":
         from app.services.clip_groups import analyze as group
 
@@ -219,6 +241,8 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             db.add(revision)
             db.flush()
             _auto_group(db, source, revision)
+            if settings.CLIP_SCRIPTS:
+                db.add(ClipJob(source_id=source.id, kind="script", created_by=job.created_by))
         else:
             job.result = result
         db.commit()
@@ -261,6 +285,7 @@ def main() -> None:
     cleanup_at = 0.0
     logger.info("启动本机视频处理进程")
     backfill_groups()
+    backfill_scripts()
     thumbnails = _thumbnail_backlog()
     while True:
         try:

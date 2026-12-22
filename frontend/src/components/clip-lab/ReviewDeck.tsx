@@ -7,6 +7,8 @@ import { SourceFrame } from "./SourceFrame";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
 import { foldTitle, groupName, shotRange, RecommendationList, type GroupState } from "./RecommendationList";
+import { ScriptPanel } from "./ScriptPanel";
+import { useSoundtrack, type Soundtrack } from "./useSoundtrack";
 
 interface DeckProps {
   source: ClipDetail;
@@ -19,7 +21,7 @@ interface DeckProps {
   deleteCut: (frame: number) => void;
 }
 
-function Monitor({ preview, source, cut }: Pick<DeckProps, "preview" | "source" | "cut">) {
+function Monitor({ preview, source, cut, audio }: Pick<DeckProps, "preview" | "source" | "cut"> & { audio?: HTMLAudioElement }) {
   const box = useRef<HTMLDivElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -33,13 +35,17 @@ function Monitor({ preview, source, cut }: Pick<DeckProps, "preview" | "source" 
   }, []);
   useEffect(() => {
     if (video.current) video.current.volume = volume;
-  }, [volume, video]);
+    if (audio) {
+      audio.muted = muted;
+      audio.volume = volume;
+    }
+  }, [volume, video, muted, audio]);
 
   return (
     <div ref={box} className="clip-monitor glass-panel rounded-2xl" hidden={looping && !playing}>
       <button type="button" className="clip-screen" onClick={() => toggle(cut)}
         aria-label={playing ? "暂停预览" : "播放预览"} disabled={!ready}>
-        <video ref={video} src={url || undefined} muted={muted} preload="auto" playsInline
+        <video ref={video} src={url || undefined} muted={muted || !!audio} preload="auto" playsInline
           aria-label="预览视频" onError={url ? onError : undefined} />
         {!playing && !looping && <SourceFrame frame={frame} mode="overlay" />}
       </button>
@@ -95,9 +101,10 @@ function Monitor({ preview, source, cut }: Pick<DeckProps, "preview" | "source" 
   );
 }
 
-function ShotList({ source, preview, onInspect, recommendations: state }: DeckProps) {
+function ShotList({ source, preview, onInspect, segments, recommendations: state, sound }: DeckProps & { sound: Soundtrack }) {
   const list = useRef<HTMLDivElement>(null);
-  const opened = state.open && state.visible;
+  const opened = state.panel === "groups" && state.visible;
+  const script = state.panel === "script" && source.script_enabled;
   const active = state.rows.findIndex((s) => s.end > preview.frame && !(s.header && s.group?.expanded));
   const activeRow = state.rows[active];
   const numberWidth = Math.max(String(state.rows.at(-1)?.shot ?? 0).length, 2,
@@ -116,22 +123,24 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
     observer.observe(el);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [active, activeRow?.start, activeRow?.header, opened]);
+  }, [active, activeRow?.start, activeRow?.header, opened, script]);
 
   return (
     <GlassCard className="clip-shots overflow-hidden">
       <div className="clip-bar justify-between">
         <div className="clip-deck-tabs">
-          <button type="button" aria-pressed={!opened} onClick={() => state.setOpen(false)}>镜头列表 <span>{state.track.length}</span></button>
-          {state.visible && <button type="button" aria-pressed={opened} onClick={() => state.setOpen(true)}>
+          <button type="button" aria-pressed={!opened && !script} onClick={() => state.setPanel("shots")}>镜头列表 <span>{state.track.length}</span></button>
+          {state.visible && <button type="button" aria-pressed={opened} onClick={() => state.setPanel("groups")}>
             推荐段 {state.running ? <LoaderCircle size={13} className="animate-spin" /> : <span>{state.visibleGroups.length}</span>}
           </button>}
+          {source.script_enabled && <button type="button" aria-pressed={script} onClick={() => state.setPanel("script")}>口播稿</button>}
         </div>
         <span className="clip-format text-xs text-[var(--text-muted)]">
           {source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps
         </span>
       </div>
-      {opened ? <RecommendationList state={state} preview={preview} source={source} /> :
+      {script ? <ScriptPanel source={source} preview={preview} state={state} segments={segments} sound={sound} /> :
+      opened ? <RecommendationList state={state} preview={preview} source={source} /> :
       <div ref={list} className="clip-shot-scroll">
         {state.rows.map(({ start, end, length, excluded, group, header, shot }, i) => {
           const current = i === active;
@@ -243,10 +252,11 @@ function CompareFrames({ cut, segments, preview, onInspect, moveCut, deleteCut, 
 }
 
 export function ReviewDeck(props: DeckProps) {
+  const sound = useSoundtrack(props.preview, props.source.id, props.recommendations.panel === "script" && props.cut == null);
   return <>
     <div className={props.cut == null ? "clip-deck" : props.preview.playing ? "clip-loop" : "hidden"}>
-      <Monitor preview={props.preview} source={props.source} cut={props.cut} />
-      {props.cut == null && <ShotList {...props} />}
+      <Monitor preview={props.preview} source={props.source} cut={props.cut} audio={sound.audio} />
+      {props.cut == null && <ShotList {...props} sound={sound} />}
     </div>
     {props.cut != null && <CompareFrames {...props} cut={props.cut} />}
   </>;

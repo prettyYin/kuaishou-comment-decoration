@@ -82,6 +82,7 @@ class ClipFilters(BaseModel):
 
 class ClipDetail(ClipSourceOut):
     engine: str
+    script_enabled: bool = False
     frame_times_ms: list[float]
     cuts: list[int]
     original_cuts: list[int]
@@ -103,6 +104,39 @@ class ClipExportOut(BaseModel):
     status: ClipStatus
     progress: int
     error: str | None
+
+
+class ClipLine(BaseModel):
+    start_ms: int
+    end_ms: int
+    text: str
+    origin: Literal["audio", "matched", "confirmed", "screen"]
+    edit: str | None = None
+
+
+class ClipScriptOut(BaseModel):
+    job_id: int
+    status: ClipStatus
+    progress: int
+    error: str | None = None
+    revision: int = 0
+    separated: bool = False
+    ocr: bool = False
+    lines: list[ClipLine] = Field(default_factory=list)
+
+
+class ClipLineEdit(BaseModel):
+    job_id: StrictInt = Field(gt=0)
+    revision: StrictInt = Field(gt=0)
+    index: StrictInt = Field(ge=0)
+    text: str | None = Field(default=None, max_length=500)
+
+    @field_validator("text")
+    @classmethod
+    def clean_text(cls, text: str | None) -> str | None:
+        if text is not None and not text.strip():
+            raise ValueError("台词不能为空")
+        return text.strip() if text is not None else None
 
 
 GroupCategory = Literal["person", "celebrity", "creator", "exclude"]

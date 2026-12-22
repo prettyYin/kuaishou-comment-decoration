@@ -18,6 +18,27 @@
 
 已配置商品动作词库时，列表中类似「3~4」的行可展开为单镜，推荐段内部也能展开。普通页面仅显示镜头范围与时间。内部命名、开发样本与回归范围见[连续动作](recommendation-groups.md#同一模特的连续动作)。
 
+## 口播稿与画面文案
+
+1. 打开成片校对页，点右侧「口播稿」。点一句定位画面，点播放按钮只听这一句。可在原声、人声和伴奏间切换，原始文件始终保留。没有分轨时只播放原声。
+2. 「文稿范围」随播放位置提供整片、所在推荐段、连续动作组和单镜。无需先展开镜头组。「画面文案」单独列出没有同时口播的稳定画面文字。可复制当前范围的文字，或下载以范围起点为零的 SRT。时间完全相同的多行文字合在同一个字幕条目。
+3. 每句只按成片时间保存一次。切点变化后按新的时间范围显示。跨镜的句子显示完整文字，试听和字幕时间只取交集。局部查看和导出时，交集短于 100 毫秒、范围时长的 20% 和句长的 20% 三者中的最小值时忽略。整片稿保留原句。
+4. 拥有 `clip_lab:annotate` 权限的账号可以改字和恢复原稿。整片、组和单镜共享修改。保存时核对任务及文稿版本，避免覆盖其他窗口的更新。修改文字不改变声音、视频和切点，也不写入训练数据。
+
+### 本机运行与校对
+
+- 本机入口默认启用 `CLIP_SCRIPTS`，原站默认关闭。成片分析后自动排队，处理进程启动时为缺少文稿任务的旧片补建任务。导入和导出优先。识别失败可在口播稿页签重试。独立的 `script` 任务在 `clip_jobs.result` 中分别保留原稿与编辑值，成片工作目录的 `script-v1` 存放分轨、转写和画面文字缓存。
+- 复用[推荐段的本地模型配置](recommendation-groups.md)中的 Silero 和 Whisper。下载 [Spleeter 双轨模型](https://k2-fsa.github.io/sherpa/onnx/source-separation/models.html)，将 `vocals.fp16.onnx` 和 `accompaniment.fp16.onnx` 放到 `CLIP_VOICE_MODELS` 下的 `sherpa-onnx-spleeter-2stems-fp16` 文件夹。缺少分轨模型时用原声音轨转写。模型和媒体不随 Git 分发。
+- `CLIP_OCR_PYTHON` 默认指向 `E:/Environment/ocr-venv/Scripts/python.exe`，本机使用独立环境中的 `rapidocr-onnxruntime==1.4.4`。每 500 毫秒采样一次，竖屏底部 8% 留给备案信息。按时间及读音核对口播和画面文字。画面识别工具缺失时有音轨的成片仍可转写。短暂花字、背景歌声及同音字可能导致漏识别或误识别。
+- 开发者可在媒体根目录的 `ScriptExamples/<品牌 ID>/<商品 ID>/terms.json` 中按「误识别文字 → 正确文字」保存 JSON 对象，在成片工作目录的 `confirmed-lines.json` 中按「起始帧-结束帧 → 确认台词」指定单片原稿，结束帧不包含在内。识别任务生成文稿时才读取这些文件，已有文稿不会自动改写。
+- 本机三条成片的初次核对结果如下。表中为条目数，尚未逐句统计准确率。12.4.7 第 3～4 镜显示 3 句，切换到第 3 镜仅保留 1 句。12.16.1 第 31 镜使用开发者确认的台词「公主请学习新的减龄化妆手法」。
+
+| 成片 | 口播 | 独立画面文案 |
+|---|---:|---:|
+| 12.4.7 | 77 | 0 |
+| 12.16.1 | 107 | 15 |
+| 12.18.7 | 93 | 13 |
+
 ## 页面实测
 
 下图为本机 Edge 中的合成试片，尺寸 1440 × 960。设计图另见[总览](README.md)。
@@ -58,7 +79,7 @@
 ```powershell
 Set-Location backend
 .\.venv\Scripts\python.exe scripts\make_clip_sample.py -o 'E:\HongMaiData\Samples\cut-check.mp4'
-.\.venv\Scripts\python.exe -m pytest -q tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
+.\.venv\Scripts\python.exe -m pytest -q tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
 ```
 
 ## 后续开发交接
@@ -66,4 +87,4 @@ Set-Location backend
 - [视频处理](engine-notes.md) 保留了检测公式、依赖和误差风险。[数据与任务](backend-notes.md) 记录分片、权限、任务恢复和版本。[开发者校对页](review-notes.md) 记录逐帧交互、缓存及冲突处理。
 - 物理切点只定位原片剪接。开发者校对用于建立标准答案。后续动作与组单独标记。例如同一模特的「旋转出料_抹黑眼圈_单手抹开_展示美好」可以组成完整素材，内部切点仍然存在。只有妆后效果展示才使用「展示美好」。动作分类词库等待真实样片完善。
 - 合成片用于检查程序是否准确执行切点。真实同机跳剪、遮挡、闪白、花字、运镜和渐变转场仍待验证。首批 5～10 条遮瑕液成片用于找难例。对照 OpenCV、PySceneDetect 和 TransNetV2 时按[实验方案](cut-experiment.md)分别报告漏切、误切、偏帧和短片误删。重复导入沿用缓存不能作为独立重算的证据。
-- 后续阶段包括动作批量标注与分组、基于开发者确认数据的本地学习、自动命名、语音回填、去字幕、干净原料入库及裂变。现阶段没有训练和去字幕结果，也没有用业务视频计算准确率。
+- 已支持连续动作分组、内部自动命名和口播回填。后续阶段包括去字幕、干净原料入库及裂变。现阶段没有去字幕结果，也没有用业务视频计算准确率。

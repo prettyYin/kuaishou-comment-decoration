@@ -60,7 +60,7 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [generation, setGeneration] = useState(0);
-  const [open, setOpen] = useState(false);
+  const [panel, setPanel] = useState<"shots" | "groups" | "script">("shots");
   const [expanded, setExpanded] = useState<string[]>([]);
   const toggle = (key: string) => setExpanded((old) =>
     old.includes(key) ? old.filter((v) => v !== key) : [...old, key]);
@@ -97,7 +97,7 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
     }
   }
   const running = data?.status === "processing" || data?.status === "queued";
-  const { groups, visibleGroups, rows, folds, track } = useMemo(() => {
+  const { groups, visibleGroups, actions, rows, folds, track } = useMemo(() => {
     const indices = new Map(segments.map((s, i) => [s.start, i]));
     indices.set(segments[segments.length - 1].end, segments.length);
     const groups: DisplayGroup[] = (data?.groups ?? []).flatMap((g, i) => {
@@ -121,10 +121,10 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
       const tint = { "--group-tint": "var(--accent-1)" } as CSSProperties;
       return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "action", expanded: expanded.includes(key) }];
     });
-    return { groups, visibleGroups, ...displayRows(segments, visibleGroups, actions) };
+    return { groups, visibleGroups, actions, ...displayRows(segments, visibleGroups, actions) };
   }, [segments, data, expanded, version, cuts]);
   return {
-    data, groups, visibleGroups, rows, folds, track, toggle, running, error, open, setOpen, pending, blocked,
+    data, groups, visibleGroups, actions, rows, folds, track, toggle, running, error, panel, setPanel, pending, blocked,
     visible: data?.status !== "disabled",
     editable: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE) && !blocked && !pending && !running,
     refresh: () => setGeneration((v) => v + 1),
@@ -200,7 +200,7 @@ export function RecommendationList({ state, preview, source }: {
           <button className="clip-link" type="button" disabled={!preview.ready} onClick={() => listen(end)}>听终点前后</button>
           {g.category !== "exclude" && <button type="button" className="clip-link" onClick={() => {
             if (!g.expanded) state.toggle(g.key);
-            state.setOpen(false);
+            state.setPanel("shots");
           }}>查看子片段</button>}
         </div>
         <details>

@@ -38,11 +38,11 @@ interface TimelineProps {
 }
 
 export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect, onAdd, recommendations, children }: TimelineProps) {
-  const { track: visible, folds, toggle, setOpen } = recommendations;
+  const { track: visible, folds, toggle, setPanel } = recommendations;
   const expanded = folds.filter((g) => g.expanded);
   function toggleGroup(key: string) {
     toggle(key);
-    setOpen(false);
+    setPanel("shots");
   }
   const track = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(880);

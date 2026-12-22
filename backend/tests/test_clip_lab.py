@@ -223,7 +223,8 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     op = operator_headers
     assert client.get(url, headers=op).json()["total"] == 0
     assert client.get(url, headers=op, params=product).status_code == 403
-    for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations", "/thumbnails", "/thumbnails/0"):
+    for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations", "/thumbnails", "/thumbnails/0",
+                 "/script", "/script/tracks/vocals"):
         assert client.get(f"{url}/{sid}{tail}", headers=op).status_code == 404
     for tail in ("", "/download"):
         assert client.get(f"{BASE}/exports/{job_id}{tail}", headers=op).status_code == 404
@@ -244,6 +245,49 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(url, headers=h).json()["total"] == 0
     assert client.get(f"{BASE}/exports/{job_id}/download", headers=h).status_code == 404
     assert client.get(f"{BASE}/filters", headers=h).json() == {"creators": [], "batches": []}
+
+
+def test_script_queue_permissions_edit_reopen_and_restore(
+    client, super_admin_headers, product, fake_engine, monkeypatch,
+):
+    from app.services import clip_script
+
+    h = super_admin_headers
+    monkeypatch.setattr(settings, "CLIP_SCRIPTS", True)
+    sid = upload(client, h, product)["source_id"]
+    base = f"{BASE}/sources/{sid}"
+    path = base + "/script"
+    assert clip_worker.process_one()
+    clip_worker.backfill_scripts()
+    assert client.get(path, headers=h).json()["status"] == "queued"
+    assert client.get(path + "/tracks/music", headers=h).status_code == 404
+    monkeypatch.setattr(clip_script, "analyze", lambda *_: (_ for _ in ()).throw(ValueError("本地识别失败")))
+    assert clip_worker.process_one()
+    assert client.get(path, headers=h).json()["status"] == "failed"
+    assert client.post(path + "/retry", headers=h).status_code == 200
+
+    def recognize(work, times, has_audio, progress, terms):
+        folder = work / clip_script.ENGINE
+        folder.mkdir()
+        (folder / "vocals.m4a").write_bytes(b"voice")
+        return dict(revision=1, separated=True, ocr=True, lines=[
+            dict(start_ms=20, end_ms=910, text="第一句", origin="audio")])
+
+    monkeypatch.setattr(clip_script, "analyze", recognize)
+    assert clip_worker.process_one() and not clip_worker.process_one()
+    data = client.get(path, headers=h).json()
+    assert client.get(path + "/tracks/vocals", headers=h).content == b"voice"
+    assert client.get(path + "/tracks/other", headers=h).status_code == 422
+    edit = dict(job_id=data["job_id"], revision=1, index=0, text="改文案")
+    assert client.patch(path, headers=h, json=edit).json()["lines"][0]["edit"] == "改文案"
+    assert client.patch(path, headers=h, json=edit).status_code == 409
+    assert client.patch(base + "/cuts", headers=h, json={"version": 1, "cuts": [9, 22], "confirm": False}).is_success
+    line, = client.get(path, headers=h).json()["lines"]
+    assert (line["start_ms"], line["end_ms"], line["text"], line["edit"]) == (20, 910, "第一句", "改文案")
+    restored = client.patch(path, headers=h, json={**edit, "revision": 2, "text": None})
+    assert restored.json()["lines"][0]["edit"] is None
+    assert client.post(path + "/retry", headers=h).status_code == 409
+    assert not clip_worker.process_one()
 
 
 def test_action_names_are_private_even_when_speech_is_disabled(
