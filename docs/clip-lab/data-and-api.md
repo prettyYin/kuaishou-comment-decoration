@@ -1,0 +1,90 @@
+# 拆片实验台 · 数据与接口设计
+
+[返回设计总览](README.md)　｜　[查看标注样例](example.json)
+
+下表均为新增设计。按照原站 [模型基类](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/models/base.py) 使用 SQLAlchemy 2 的 `Mapped` 和 `mapped_column`、跨库 `BigIntPK` 与 `BigIntType`、UTC 时间戳、显式外键名及 `MYSQL_TABLE_ARGS`。可归档业务对象采用 `SoftDeleteMixin`，计数器与不可变标注记录保留。用 Alembic 引入增量迁移，并在 [模型入口](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/models/__init__.py) 注册。实际开发前重新核对上游迁移链。先用 SQLite 空库和已有数据副本测试，再在 MySQL 验证。主键仅用于内部关联。
+
+## 1　原片和标注
+
+数据沿两条线组织。原片对应多次检测运行及开发者校正记录。原料引用确认后的区间，获得独立身份。撤回或重跑检测不会清空原料。
+
+| 表 | 关键字段 | 规则 |
+|---|---|---|
+| `clip_sources` | id, brand_id, spu_id, created_by, original_name, content_sha256, storage_key, stream_info, frame_count, frame_index_key | 一份原始成片。同一商品库内以 `(spu_id, content_sha256)` 唯一。同文件改名仍回显，内容不同的成片各自保留。 |
+| `clip_import_batches`、`clip_import_items` | batch_id, spu_id, created_by, item_no, selected_name, source_id, status, error_code | 导入批次与逐条结果。批内序号唯一。重复项指向同一源片，原文件名与本次选取的名称分开，失败项可单独重试。 |
+| `clip_jobs` | id, source_id, kind, status, progress, request_key, params, tool_versions, lease_until, attempt, result_key, error_code | `(source_id, request_key)` 唯一，重试幂等。索引 `(status, created_at)`。记录模型、解码工具和参数版本。 |
+| `clip_revisions` | id, source_id, job_id, parent_id, kind, state, lock_version, created_by, confirmed_by | 区分算法输出、开发草稿和冻结答案。冻结后只读，新修正从旧记录派生。校正历史仅供开发和恢复，不作为原料的剪辑版本展示。 |
+| `clip_confirmations` | source_id, scope, revision_id, confirmed_by, confirmed_at | 每条成片的切点、动作、镜头组分别指向已冻结的结果。`(source_id, scope)` 唯一，未确认项没有指针。 |
+| `clip_segments` | id, revision_id, ordinal, kind, start_frame, end_frame, usable_start, usable_end, excluded_from_output, reason, confidence | 原镜头和转场按顺序覆盖原片。唯一 `(revision_id, ordinal)`。可用区间只在本段范围内缩短。独立的 1～3 帧残片保留源区间，标记整段排除并记录原因。 |
+| `clip_actions` | id, spu_id, standard_name, parent_id, active, aliases | 词库由开发人员维护。产品内标准名称唯一。历史别名可映射到固定动作 ID，失效词不破坏旧标注。 |
+| `clip_action_spans` | id, revision_id, action_id, start_frame, end_frame, ordinal, confidence, origin, label_snapshot | 一个镜头允许多动作，一个动作也可跨镜。按开始帧、序号稳定排序。索引 `(revision_id, start_frame)`。 |
+| `clip_groups` | id, revision_id, parent_id, start_frame, end_frame, subject_key, continuity_status | 同一原片上的连续区间。允许嵌套，子组包含于父组，禁止循环。以时间包含关系关联镜头和动作。组内模特不一致时拆组，遇到不确定的连续关系保留子镜头。 |
+| `clip_annotations` | id, revision_id, operation, target_key, before_json, after_json, created_by, created_at | 移动切点、删误切、组合、改词作为不同事件。开发环境专用。训练只取显式确认的数据。 |
+
+确认时核对答案与源片归属，冻结当前草稿的快照，只更新所选项目的指针。后续编辑从该快照派生草稿。若某处修改影响已确认的其他项目，记录复查区间，保留原答案。评估时固定当次读取的分项答案 ID。归档时禁止沿外键级联删除有引用的源片。软删除与同文件重传冲突时，仅在有权限并完成恢复后重新启用原记录。
+
+首期只创建导入、索引、任务与标注所需的表。后续随功能验收逐步增加以下数据。
+
+| 对象 | 设计 |
+|---|---|
+| `clip_assets` | 独立原料。保存 spu_id、source_id、revision_id、素材种类、区间、稳定来源键、显示名、已分配名称 ID、干净文件键、可选同源关联。完整组与子动作可以共享媒体文件。以来源键保证同一入库操作重试不重复生成。 |
+| `clip_asset_actions` | 原料与动作多对多，保存顺序和命中区间。通过动作查询实现虚拟文件夹，同一素材在同一文件夹只列一次。 |
+| `clip_name_counters` 和 `clip_name_allocations` | 按完整动作名计数。编号分配历史与原料主键分开，详见下文。 |
+| `clip_transcripts` | 以源片音频时间戳记录台词，区分人声和画面文案。成片、组和动作按时间交集读取，不为断句移动视觉切点。 |
+| `clip_dataset_members` | 记录数据集、冻结答案 ID、同源分组、训练或验收用途。禁止同源素材跨越同一次训练与验收。 |
+| `clip_output_usages` | 裂变成片生成成功后记录 output_id、placement_id 和 asset_id。相同输出及位置只能登记一次。按资产统计引用次数，不计原始爆款、检索、预览和失败导出。 |
+
+## 2　Q52、Q64 的同名编号
+
+**已经确定**　每个商品原料库中的每个完整动作名称独立从 1 递增。网页只显示动作名，导出文件名追加八位十进制编号。连续重复词只在生成显示名时压缩，原动作记录不丢失。组合、单动作分别使用各自完整名称。
+
+| 写入顺序 | 所属商品 | 预期导出名 |
+|---|---|---|
+| 1 | 遮瑕液 | `旋转出料_00000001.mp4` |
+| 2 | 遮瑕液 | `抹黑眼圈_00000001.mp4` |
+| 3 | 遮瑕液 | `旋转出料_00000002.mp4` |
+| 4 | 遮瑕液 | `旋转出料_抹黑眼圈_00000001.mp4` |
+| 再次导出第 1 条 | 遮瑕液 | `旋转出料_00000001.mp4` |
+| 另一商品的第 1 条 | 粉底液 | `旋转出料_00000001.mp4` |
+
+1. 根据时间顺序和动作名称快照计算显示名。生成适合文件系统的规范名称，统一字符形式、大小写与空白，处理非法字符和保留名。对最终文件名前缀计算稳定键，避免清洗后同名冲突。原始显示名完整保留。
+2. 在首次正式入库的短事务中分配编号。计数表唯一键为 `(spu_id, name_key)`。SQLite 用原子更新，MySQL 用原子更新或行锁。初次插入冲突时重试。禁止用条数加一，也不在浏览器发号。
+3. 分配表唯一键为 `(spu_id, name_key, serial)` 及 `(asset_id, name_key)`。同时保存规范名称快照。重复入库请求返回原分配。并发冲突回滚整个短事务，禁止同名覆盖。内部媒体路径仅用稳定 ID。
+4. 删除后不重用号码。确认改名后在新名称下取号，原名原号保留。若改回原名可取回原号。批量从多个商品导出时按商品分目录，写入目标已有文件时检查归属，禁止静默覆盖。
+
+## 3　视频文件与逐帧定位
+
+- 原站 [Nginx](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/deploy/nginx.conf#L7-L21) 默认限制请求体 10 MB，[审计中间件](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/core/audit.py#L515-L545) 对 multipart 只取摘要。建议单文件切成 4 MiB 分块，以 multipart 传输。Vite 开发与 Nginx 部署使用同一协议。每块限长并校验，服务端保存已接收索引，缺块可续传，完成后流式计算整文件摘要。预留写盘空间，清理到期临时块。
+- 复用 `UPLOAD_DIR` 配置，允许另设 `CLIP_MEDIA_ROOT`。专用私有目录按 `品牌ID/商品ID/成片ID/` 划分，含原片、帧索引、预览、修复成品和缓存。临时文件校验成功后原子移入。用户文件名只作来源信息。数据库备份要同时覆盖原片和不可重建的输出，并验证恢复。
+- 按 Q63 在授权品牌和商品范围内共享原料。创建人用于追溯，不限制同一授权商品内其他剪辑成员取用。只在用户获准访问的商品内返回重复命中结果。相同片段来自不同成片时各自入库，不因相似度高而合并。
+- 帧序号从 0 起，按实际展示顺序编号。帧索引记录原始 PTS、时基、可回退的关键帧位置及末帧结束时间。区间统一为左闭右开。变帧率成片依据实际 PTS 映射，不能用平均帧率直接换算。单帧无法匹配时提示索引异常，不猜测边界。
+- 导出绑定本次选定的切点修订号。先应用已保存的边界，再按 Q76 剔除整段残片。镜头组取材时将组区间与全部保留区间求交，按时间顺序拼接，保留源片与输出的时间映射。源片不改写。缓存标识包含修订号与处理规则，避免校正后沿用旧导出。
+- 浏览器代理视频用于连续播放。暂停或单步时按原片索引取帧，从前一可定位位置解码到目标，同时核实帧号。旧请求返回时不能覆盖新选中帧。精确切割解码到目标边界再编码，保留方向与实际时序，用相同时间边界处理音频并复查成品首尾。
+- 原站 API 客户端使用 Bearer。预览可通过认证接口签发短时、单资源、只读的同源媒体会话，使用受限 Cookie 和 HTTP Range 读取，逐次检查会话与访问范围。禁止在地址或日志里放长期 JWT、真实磁盘路径。播放凭证失效时刷新并恢复原位置，帧图用带鉴权的二进制请求。
+
+## 4　拟议接口
+
+统一前缀 `/api/v1/clip-lab`。复用 [品牌商品树](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/api/v1/brands.py) 的 `GET /api/v1/brands/tree`。列表按原项目习惯返回 `items` 和 `total`。
+
+| 接口 | 用途 |
+|---|---|
+| `POST /batches`、`GET /batches/{id}` | 一次确认批次清单，逐条回显当前状态、历史命中、取消及错误。 |
+| `POST /uploads`、`GET /uploads/{id}` | 按批次项初始化上传、查询已接收块和到期时间。 |
+| `PUT /uploads/{id}/parts/{n}`、`POST /uploads/{id}/complete` | 幂等接收分块，按序合并、校验。命中历史时返回已有 source_id 与状态，否则创建成片和检测任务。 |
+| `GET /sources`、`GET /sources/{id}` | 商品内分页、来源信息、当前答案与运行状态。 |
+| `POST /sources/{id}/media-session`、`GET /sources/{id}/preview` | 申请媒体会话、分段播放。 |
+| `GET /sources/{id}/frames/{n}` | 返回带实际帧号和时间戳的图像。校验越界请求。 |
+| `POST /sources/{id}/jobs`、`GET /jobs/{id}` | 显式重跑、按阶段重试、查询进度和错误。重新分析不自动替换已确认结果。 |
+| `GET /sources/{id}/timeline`、`POST /sources/{id}/drafts` | 读取指定运行或确认结果，从只读结果创建标注草稿。 |
+| `PATCH /drafts/{id}`、`POST /drafts/{id}/confirm` | 带操作 ID 和期望修订号增量保存，冲突返回 409。整批操作共享批次操作 ID，支持整批撤销。确认指定范围 cuts、actions 或 groups，分别更新确认指针。 |
+| `GET /actions`、`POST /actions` | 查询有效动作，开发者维护标准词。 |
+| `GET /assets`、`POST /assets/{id}/exports` | 后续按动作、组合查询，导出时复用编号和原有分配。 |
+
+## 5　权限、任务与恢复
+
+复用 [前端鉴权](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/frontend/src/lib/auth.tsx)、[后端权限目录](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/core/rbac.py)、[角色种子](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/seed.py#L122-L184) 和品牌范围。新增 `clip_lab:read`、`clip_lab:import`、`clip_lab:annotate`、`clip_lab:train`、`clip_lab:export`。开发标注和训练还须检查服务端开发开关，正式用户不会看到审核队列。前端菜单仅控制可见性，服务端逐项验证操作权限、源片归属与商品状态。纯演示账号不接触真实数据。
+
+- 排队 → 执行中 → 成功、失败或已取消。领取任务时用数据库条件更新和租约，只有领取成功的进程才能工作。短事务内写进度，解码期间不持有数据库写锁。
+- 文件输出使用单次尝试的临时目录和完成标记。进程重启后收回过期租约，按已完成阶段续作。旧执行者不能发布结果。单条失败不阻塞整批。
+- 同参数独立重算用于验证一致性，固定源文件、工具、解码方式、模型、参数和排序。复用缓存只验证历史记忆。训练及模型发布单独审计，可返回前一模型。
+- 原站 [启动模块注册](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/main.py#L103-L108) 对导入错误有容错。集成测试需要检查新旧业务路由同时存在，防止某项视频依赖缺失时其他模块也消失。
