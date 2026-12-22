@@ -88,6 +88,8 @@ def _card(shot, frame):
 
 def make_sample(output: Path):
     output = output.resolve()
+    if output.exists():
+        raise FileExistsError("目标文件已存在，请另选测试片文件名。")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as folder:
         work = Path(folder)
@@ -115,7 +117,8 @@ def make_sample(output: Path):
         info = clip_engine.analyze(video, work)
         if info["cuts"] != BOUNDARIES[:-1] or info["frame_count"] != 180 or not info["has_audio"]:
             raise RuntimeError(f"检测结果与测试片设计不符，实际结果为 {info}")
-        video.replace(output)
+        with output.open("xb") as destination:
+            destination.write(video.read_bytes())
         print(f"{output}   {info['frame_count']} frames   cuts {info['cuts']}   drop [84, 86)")
 
 

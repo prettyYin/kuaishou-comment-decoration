@@ -1,8 +1,8 @@
 # 红脉工坊 · 遮瑕液拆片实验台
 
-**第十二轮开发前确认**　Q60～Q78 已确认，Q76 以最新的极短残片剔除规则为准。具体实现仍处于设计阶段，尚未修改原站、运行拆片、训练模型或迁移数据库。
+**V0.1 本机试片版**　Q79～Q84 已确认。已沿用原站开发成片库、物理切点实验台和原声试导出。已在隔离开发库用合成视频完成联调，业务精度待验证。[启动与验证记录](DEVELOPMENT.md) 列出本版实际功能和限制。下文保留完整产品设计，包含后续迭代内容。
 
-首个可验收结果是开发人员导入一条遮瑕液成片，找到原片的真实切点，逐帧核对，按动作命名并保存可复查的标准答案。下次导入同一文件，可以直接打开已保存结果。正式用户以后只需选产品、导入、取用素材。
+第一轮由开发人员导入一条遮瑕液成片，逐帧核对自动检测的切点，保存可复查的切点答案，再试导出。下次在同一商品下导入同一文件，可以直接打开已保存结果。正式用户以后只需选产品、导入、取用素材。
 
 - [数据与接口设计](data-and-api.md) 说明存储、任务、权限、接口和同名编号。
 - [开发者操作与验收](acceptance.md) 说明首次试片、调参、对照和异常处理。
@@ -13,7 +13,7 @@
 
 ## 1　融合边界
 
-设计依据是 [上游提交 b06e1bb](https://github.com/prettyYin/kuaishou-comment-decoration/tree/b06e1bbe7fa159d35dd3bbd1587f6396613d248e)。实际开发建议从确认的上游基线建立功能分支。保留快手现有页面、接口、运行模式和表结构。开发期用隔离的本机数据库及媒体目录，关闭外部调度，不连生产凭据。浏览器只访问本机服务。
+本机分支 `feature/clip-lab` 基于 [上游提交 b06e1bb](https://github.com/prettyYin/kuaishou-comment-decoration/tree/b06e1bbe7fa159d35dd3bbd1587f6396613d248e)。保留快手现有页面、接口和表结构。开发期用隔离的本机数据库及媒体目录，关闭外部调度，不连生产凭据。浏览器只访问本机服务。
 
 | 在源码中核对到的事实 | 拆片模块的设计 |
 |---|---|
@@ -30,13 +30,13 @@
 |---|---|
 | 网站 | 沿用 [React 19、TypeScript、Vite 6、Tailwind CSS 4、React Router 7](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/frontend/package.json)、Lucide 和 Framer Motion。列表、弹窗、反馈复用现有组件。播放器与时间轴使用同一份选中帧和标注草稿。 |
 | 业务 API | 延续 [FastAPI、Pydantic、SQLAlchemy 2、Alembic、uv](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/pyproject.toml)，本机按原站启动脚本使用 Python 3.12。接收上传、读写草稿、授权媒体访问、提交任务、返回进度。 |
-| 视频处理 | 由本机独立进程领取数据库任务。FFprobe 检查流信息，FFmpeg 解码、生成预览、按帧导出。PySceneDetect 的 AdaptiveDetector 先给出切点候选，OpenCV 在完整时序上复核闪白、字幕干扰和跳剪。TransNetV2 用作离线对照，按盲测收益决定是否启用。 |
+| 视频处理 | 由本机独立进程领取数据库任务。FFprobe 检查流信息，FFmpeg 解码、生成预览、按帧导出。V0.1 先用 OpenCV 逐帧检测硬切。后续将 OpenCV、PySceneDetect AdaptiveDetector 和 TransNetV2 分开测量，按盲测收益决定是否组合。 |
 | 训练与命名 | 本地动作模型尚未训练时展示「待标注」。开发者维护标准词库。已确认动作按时间排序、压缩连续重复词，再以下划线连接。未知动作按可靠上级类别回退。禁止通用大模型及按 Token 收费的调用。 |
 | 存储 | 数据库保存关系和可追溯记录。源片、代理预览、音频、帧索引及干净文件放私有媒体目录。源片和已发布数据纳入备份，预览和缓存可重建。 |
 
 **数据流**　选择品牌和商品 → 分块上传 → 内容校验与重复识别 → 原片归档 → 建立帧索引和预览 → 切点检测 → 开发标注 → 保存标准答案。后续训练、清理字幕和原料入库各自有独立任务，可针对失败步骤重试。
 
-本机先由原站开发启动流程附带启动一个视频处理进程。原站 APScheduler 继续负责原有任务。视频推理、转码不放进请求线程，也不依赖外部快手调度是否开启。界面只轮询活跃任务，任务停止后结束轮询。多个窗口只读同一任务状态。
+本机启动脚本另起一个视频处理进程，关闭原站 APScheduler 调度和飞书推送。分析与导出在独立进程完成。多个窗口读取同一份任务状态。
 
 ## 3　界面与操作
 
@@ -78,9 +78,9 @@
 
 | 层 | 沿用与新增 |
 |---|---|
-| 前端 | 在 `App.tsx`、`components/Layout.tsx`、`lib/permissions.ts`、`lib/onboardingSteps.ts` 登记。新增 `pages/ClipLabPage.tsx` 与 `components/clip-lab/` 内的播放器、双帧检查器、时间轴及动作面板。沿用 `BrandSpuFilterBar`、`GlassCard`、`Modal`、`PermissionGate`、Toast。 |
-| 请求层 | 复用 `lib/api.ts` 的 Bearer 和令牌刷新。分块上传使用 FormData。新增二进制响应帮助函数读取原帧，避免用现有 JSON 或文本解析处理图片。复用 `VideoPreviewCell` 的列表交互，编辑时另用可定位原帧的播放器。 |
-| 后端 | 在 `backend/app/` 新增 `api/v1/clip_lab.py`、`schemas/clip_lab.py`、`models/clip_lab.py`、`services/clip_lab/` 和单独的 `clip_worker.py`。同步模块路由、模型注册、权限目录、种子与 Alembic 迁移。 |
+| 前端 | 在 `App.tsx`、`components/Layout.tsx`、`lib/permissions.ts` 登记。`pages/ClipSourcesPage.tsx` 和 `pages/ClipReviewPage.tsx` 使用 `components/clip-lab/` 内的导入清单、播放器、双帧检查器和时间轴。沿用 `BrandSpuFilterBar`、`GlassCard`、`Modal` 和 Toast。 |
+| 请求层 | `lib/clipLab.ts` 复用 `lib/api.ts` 的 Bearer 和令牌刷新。分块上传使用 FormData，媒体通过二进制响应获取。 |
+| 后端 | 在 `backend/app/` 新增 `api/v1/clip_lab.py`、`schemas/clip_lab.py`、`models/clip_lab.py`、`services/clip_lab_storage.py`、`services/clip_engine.py` 与 `clip_worker.py`。同步模块路由、模型注册、权限目录和 Alembic 迁移。 |
 | 运行 | 模型与视频依赖按处理进程加载。启动时探测 FFmpeg 和 FFprobe 的可执行位置，允许显式配置路径。缺工具时只影响对应任务，展示可定位的错误。原有站点功能应继续可用。 |
 
 ## 4　迭代顺序
@@ -130,9 +130,9 @@
 | Q76 | 在当前遮瑕液原料库中，1～3 帧的独立片段自动从输出剔除。保留原片。仅偏移的有效帧归还相邻镜头，不能当成残片删掉。 |
 | Q77、Q78 | 实验台叠加各算法标记，点击查看前后帧。质量及可重复性优先，再比较处理性能。 |
 
-## 8　第十二轮提案，待确认
+## 8　第十二轮已确认的开发范围
 
-| 决策 | 推荐做法 |
+| 决策 | 确认结果 |
 |---|---|
 | Q79 组内声音 | 组合导出时，默认同步移除极短残片对应的画面与随片音频。原声母带和源时间戳保留。若出现明显断字，可改用保留原声并以相邻干净画面补时的策略。 |
 | Q80 首次交付 | 先让一条视频走通本机导入、自动检测、逐帧校对、保存、重开和试导出。试导出用于核对边界，暂不代表去字幕成品。接着执行 Q73 的三方案对照和后续里程碑。 |
