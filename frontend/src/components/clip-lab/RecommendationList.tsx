@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi, type ClipDetail, type Recommendation, type Recommendations, type GroupCategory } from "@/lib/clipLab";
 import { frameTime, timecode, type Segment } from "./reviewClock";
-import { SourceFrame } from "./SourceFrame";
+import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
@@ -152,7 +152,7 @@ export function RecommendationList({ state, preview, source }: {
         <div className="flex items-center gap-3">
           <button type="button" className="clip-group-poster" onClick={() => preview.seek(g.start_frame)}
             aria-label={"定位" + shotRange(g)}>
-            <SourceFrame frame={g.start_frame} priority />
+            <ShotThumbnail frame={g.start_frame} start={g.start_frame} end={g.start_frame + 1} />
           </button>
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -174,7 +174,6 @@ export function RecommendationList({ state, preview, source }: {
           <button className="clip-link" type="button" disabled={!preview.ready} onClick={() => listen(end)}>听终点前后</button>
           {g.category !== "exclude" && <button type="button" className="clip-link" onClick={() => {
             if (!g.expanded) state.toggle(g.start_frame);
-            preview.seek(g.start_frame);
             state.setOpen(false);
           }}>查看子片段</button>}
         </div>

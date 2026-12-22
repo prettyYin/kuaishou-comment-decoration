@@ -57,6 +57,7 @@ def fake_engine(monkeypatch):
         return files
 
     monkeypatch.setattr(clip_engine, "analyze", analyze)
+    monkeypatch.setattr(clip_worker, "ensure_thumbnails", lambda work, cuts: None)
     monkeypatch.setattr(clip_engine, "frame_jpeg", lambda source, work, n: bytes([n]))
     monkeypatch.setattr(clip_engine, "export_clips", export)
 
@@ -222,7 +223,7 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     op = operator_headers
     assert client.get(url, headers=op).json()["total"] == 0
     assert client.get(url, headers=op, params=product).status_code == 403
-    for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations"):
+    for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations", "/thumbnails", "/thumbnails/0"):
         assert client.get(f"{url}/{sid}{tail}", headers=op).status_code == 404
     for tail in ("", "/download"):
         assert client.get(f"{BASE}/exports/{job_id}{tail}", headers=op).status_code == 404
@@ -243,6 +244,24 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(url, headers=h).json()["total"] == 0
     assert client.get(f"{BASE}/exports/{job_id}/download", headers=h).status_code == 404
     assert client.get(f"{BASE}/filters", headers=h).json() == {"creators": [], "batches": []}
+
+
+def test_thumbnail_backfill_uses_saved_cuts_without_reanalysis(client, super_admin_headers, product,
+                                                              fake_engine, monkeypatch):
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    base = f"{BASE}/sources/{sid}"
+    assert clip_worker.process_one()
+    assert client.get(base + "/thumbnails", headers=h).json() is None
+    saved = client.patch(base + "/cuts", headers=h, json={
+        "version": 1, "cuts": [11, 20], "confirm": True,
+    }).json()
+    seen = []
+    monkeypatch.setattr(clip_worker, "ensure_thumbnails", lambda work, cuts: seen.append(cuts))
+    assert list(clip_worker._thumbnail_backlog()) == [True]
+    assert seen == [[11, 20]]
+    assert client.get(base, headers=h).json() == saved
+    assert not clip_worker.process_one()
 
 
 def test_recommendation_jobs_labels_and_revisions(client, super_admin_headers, product, fake_engine,
@@ -329,6 +348,11 @@ def test_real_video_import_correct_reopen_and_export(client, super_admin_headers
     assert report["status"] == "ready", report["error"]
     assert report["has_audio"] and report["frame_count"] == 180
     assert report["cuts"] == [36, 84]
+    sheets = client.get(f"{url}/thumbnails", headers=h)
+    assert sheets.json()["frames"] == [0, 17, 36, 59, 84, 131]
+    assert "private" in sheets.headers["cache-control"]
+    assert client.get(f"{url}/thumbnails/0", headers=h).content.startswith(b"\xff\xd8")
+    assert client.get(f"{url}/thumbnails/1", headers=h).status_code == 404
     for n in (83, 84):
         assert client.get(f"{url}/frames/{n}", headers=h).content.startswith(bytes([255, 216]))
     for version, end in ((1, 85), (2, 84)):

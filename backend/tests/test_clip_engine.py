@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from app.services import clip_engine as engine
+from app.services import clip_thumbnails as thumbs
 
 
 @pytest.fixture()
@@ -63,6 +64,41 @@ def _decoded_colors(ffmpeg: str, path: Path) -> list[int]:
 def _audio(ffmpeg: str, path: Path):
     data = _ff(ffmpeg, "-i", path, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1")
     return np.frombuffer(data, "<i2").astype(float)
+
+
+def test_thumbnail_sheets_match_shot_frames_across_pages(ffmpeg, tmp_path):
+    colors = [i % 3 for i in range(137)]
+    source = _source(ffmpeg, tmp_path, colors)
+    work = tmp_path / "index"
+    engine.analyze(source, work)
+    cuts = list(range(1, len(colors)))
+    thumbs.ensure_thumbnails(work, cuts)
+    path = work / thumbs.MANIFEST
+    manifest = json.loads(path.read_text())
+    assert manifest["frames"] == list(range(len(colors)))
+    capacity = manifest["rows"] * manifest["columns"]
+    assert capacity < len(colors)
+    for i in range(2):
+        image = cv2.imdecode(np.frombuffer((work / thumbs.sheet_name(i)).read_bytes(), np.uint8), 1)
+        height = image.shape[0] // manifest["rows"]
+        width = image.shape[1] // manifest["columns"]
+        for index, color in enumerate(colors[i * capacity:(i + 1) * capacity]):
+            row, column = divmod(index, manifest["columns"])
+            rgb = image[row * height + height // 2, column * width + width // 2, ::-1]
+            assert rgb.argmax() == color and rgb[color] > 210
+    old = path.stat().st_mtime_ns
+    thumbs.ensure_thumbnails(work, [7, 21])
+    assert path.stat().st_mtime_ns == old  # edits reuse the immutable preview
+    (work / thumbs.sheet_name(1)).unlink()
+    thumbs.ensure_thumbnails(work, cuts)
+    assert (work / thumbs.sheet_name(1)).is_file()
+
+
+def test_thumbnail_failure_preserves_preview(tmp_path):
+    (tmp_path / "preview.mp4").write_bytes(b"preview")
+    thumbs.ensure_thumbnails(tmp_path, [])
+    assert not (tmp_path / thumbs.MANIFEST).exists()
+    assert (tmp_path / "preview.mp4").read_bytes() == b"preview"
 
 
 def test_exact_saved_revision_and_synchronised_audio(ffmpeg, tmp_path):

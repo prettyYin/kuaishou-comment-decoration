@@ -13,6 +13,7 @@ import { ReviewDeck } from "@/components/clip-lab/ReviewDeck";
 import { ReviewTimeline } from "@/components/clip-lab/ReviewTimeline";
 import { useRecommendations } from "@/components/clip-lab/RecommendationList";
 import { SourceFrames } from "@/components/clip-lab/SourceFrame";
+import { ThumbnailSheets } from "@/components/clip-lab/ShotThumbnail";
 import { sameCuts, segmentList } from "@/components/clip-lab/reviewClock";
 import { useCutDraft } from "@/components/clip-lab/useCutDraft";
 import { usePreview } from "@/components/clip-lab/usePreview";
@@ -230,26 +231,24 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
         onInspect={inspect} moveCut={move} deleteCut={remove} />
       <ReviewTimeline source={source} segments={segments} frame={preview.frame} cut={cut}
         onSeek={seek} onInspect={inspect} onAdd={add}
-        recommendations={recommendations} />
-      <div className="clip-toolbar">
+        recommendations={recommendations}>
         <div className="flex gap-1 items-center">
           <button className="clip-icon" title="上一切点（↑）" aria-label="检查上一切点" type="button"
             disabled={!cuts.some((n) => n < current)} onClick={() => visit(false)}><ChevronLeft size={17} /></button>
-          <span className="tabular-nums">第 {current} / {source.frame_count - 1} 帧</span>
           <button className="clip-icon" title="下一切点（↓）" aria-label="检查下一切点" type="button"
             disabled={!cuts.some((n) => n > current)} onClick={() => visit(true)}><ChevronRight size={17} /></button>
         </div>
         {removed > 0 && <span className="clip-badge badge-amber" title="自动剔除独立成段的 1～3 帧残片及对应音频，不改写原片">
           导出剔除 {removed} 段残片
         </span>}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ml-auto">
+        <div className="clip-toolbar">
           {cut == null && <button type="button" className="clip-link" disabled={!onBoundary} onClick={() => remove(current)}>
             <Trash2 size={14} />删除切点
           </button>}
           <button type="button" className="clip-link" disabled={!draft.canUndo} onClick={() => undo(false)} title="Ctrl+Z">
             <Undo2 size={14} />撤销
           </button>
-          <button type="button" className="clip-link" disabled={!draft.canRedo} onClick={() => undo(true)} title="Ctrl+Shift+Z">
+          <button type="button" className="clip-link" disabled={!draft.canRedo} onClick={() => undo(true)} title="恢复刚刚撤销的编辑（Ctrl+Shift+Z）">
             <Redo2 size={14} />重做
           </button>
           {saved.confirmed_cuts != null && <button type="button" className="clip-link"
@@ -257,9 +256,10 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
             <RotateCcw size={14} />恢复确认值
           </button>}
           <button type="button" className="clip-link" disabled={sameCuts(cuts, source.original_cuts)}
-            onClick={() => restore(source.original_cuts)}><RotateCcw size={14} />恢复检测值</button>
+            title="恢复首次自动识别的切点，可撤销"
+            onClick={() => restore(source.original_cuts)}><RotateCcw size={14} />恢复默认</button>
         </div>
-      </div>
+      </ReviewTimeline>
       {help && <ShortcutHelp close={() => setHelp(false)} />}
     </section>
   );
@@ -303,5 +303,9 @@ export function ClipReviewPage() {
       </> : <><LoaderCircle className="animate-spin" />读取成片与帧索引…</>}
     </GlassCard>;
   }
-  return <SourceFrames key={source.id} sourceId={source.id}><Review source={source} reload={reload} /></SourceFrames>;
+  return <SourceFrames key={source.id} sourceId={source.id}>
+    <ThumbnailSheets sourceId={source.id}>
+      <Review source={source} reload={reload} />
+    </ThumbnailSheets>
+  </SourceFrames>;
 }

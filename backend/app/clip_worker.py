@@ -21,6 +21,7 @@ from app.config import settings
 from app.models import ClipJob, ClipRevision, ClipSource, utcnow_naive
 from app.services.clip_groups import MIN_SECONDS
 from app.services.clip_lab_storage import media_path, purge_abandoned_uploads, read_times
+from app.services.clip_thumbnails import ensure_thumbnails
 
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=45)
@@ -46,6 +47,18 @@ def backfill_groups() -> None:
                                            ClipJob.kind == "recommend").exists())
         for source, revision in db.execute(missing):
             _auto_group(db, source, revision)
+
+
+def _thumbnail_backlog():
+    """One source per idle turn. Release the database before starting FFmpeg."""
+    with database.SessionLocal() as db:
+        rows = db.execute(select(ClipSource.work_key, ClipRevision.cuts).join(ClipRevision, (
+            (ClipRevision.source_id == ClipSource.id) & (ClipRevision.version == ClipSource.version)
+        )).where(ClipSource.work_key.is_not(None), ClipSource.deleted_at.is_(None))
+            .order_by(ClipSource.id.desc())).all()
+    for key, cuts in rows:
+        ensure_thumbnails(media_path(key), cuts)
+        yield True
 
 
 def _claim() -> tuple[int, int] | None:
@@ -181,6 +194,8 @@ def _execute(job_id: int, attempt: int) -> dict:
         raise ValueError("原片帧索引不完整")
     if not all((work / name).is_file() for name in ("cover.jpg", "preview.mp4")):
         raise ValueError("原片预览文件生成失败")
+    progress(95)
+    ensure_thumbnails(work, info["cuts"])
     return {"work_key": work_key, "info": info}
 
 
@@ -241,13 +256,14 @@ def main() -> None:
     cleanup_at = 0.0
     logger.info("启动本机视频处理进程")
     backfill_groups()
+    thumbnails = _thumbnail_backlog()
     while True:
         try:
             if time.monotonic() >= cleanup_at:
                 with database.SessionLocal() as db:
                     purge_abandoned_uploads(db)
                 cleanup_at = time.monotonic() + 3600
-            if not process_one():
+            if not process_one() and not next(thumbnails, False):
                 time.sleep(0.6)
         except SQLAlchemyError:
             logger.exception("无法读取视频任务队列")

@@ -7,7 +7,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,7 @@ from app.schemas.clip_lab import (
     ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
 from app.services.clip_groups import MIN_SECONDS, reused
+from app.services.clip_thumbnails import MANIFEST, sheet_name
 from app.services.clip_lab_storage import (
     describe_upload, finish_upload, media_path, read_times, write_part,
 )
@@ -231,6 +232,20 @@ def cover(source_id: int, db: DB, user: Reader) -> FileResponse:
 @router.get("/sources/{source_id}/preview")
 def preview(source_id: int, db: DB, user: Reader) -> FileResponse:
     return _media(_one(db, user, source_id, ready=True)[0], "preview.mp4", "video/mp4")
+
+
+@router.get("/sources/{source_id}/thumbnails")
+def thumbnail_index(source_id: int, db: DB, user: Reader) -> Response:
+    source = _one(db, user, source_id, ready=True)[0]
+    if not media_path(f"{source.work_key}/{MANIFEST}").is_file():
+        return JSONResponse(None, headers=PRIVATE_MEDIA)
+    return _media(source, MANIFEST, "application/json")
+
+
+@router.get("/sources/{source_id}/thumbnails/{page}")
+def thumbnail_sheet(source_id: int, page: int, db: DB, user: Reader) -> FileResponse:
+    source = _one(db, user, source_id, ready=True)[0]
+    return _media(source, sheet_name(page), "image/jpeg")
 
 
 @router.get("/sources/{source_id}/frames/{n}")

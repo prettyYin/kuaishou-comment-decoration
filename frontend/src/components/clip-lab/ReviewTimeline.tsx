@@ -1,10 +1,10 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Plus, Scissors, ZoomIn, ZoomOut } from "lucide-react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, ChevronUp, Plus, Scissors, ZoomIn, ZoomOut } from "lucide-react";
 import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
 import { groupName, shotRange, type GroupState } from "./RecommendationList";
 import { frameAt, frameTime, timecode, type Segment } from "./reviewClock";
-import { SourceFrame } from "./SourceFrame";
+import { ShotThumbnail } from "./ShotThumbnail";
 
 const Strip = memo(function Strip({ source, tiles, segments }: Pick<TimelineProps, "source" | "segments"> & { tiles: number }) {
   return (
@@ -16,7 +16,8 @@ const Strip = memo(function Strip({ source, tiles, segments }: Pick<TimelineProp
         const count = Math.min(end - start, Math.max(1, Math.round(fraction * tiles)));
         return <div key={start} className="flex min-w-0 shrink-0 overflow-hidden" style={{ width: fraction * 100 + "%" }}>
           {Array.from({ length: count }, (_, i) =>
-            <SourceFrame key={i} frame={frameAt(source, left + (i + 0.5) * span / count)} />
+            <ShotThumbnail key={i} start={start} end={end} timeline
+              frame={count === 1 ? Math.floor((start + end - 1) / 2) : frameAt(source, left + (i + 0.5) * span / count)} />
           )}
         </div>;
       })}
@@ -33,15 +34,15 @@ interface TimelineProps {
   onInspect: (n: number) => void;
   onAdd: () => void;
   recommendations: GroupState;
+  children: ReactNode;
 }
 
-export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect, onAdd, recommendations }: TimelineProps) {
+export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect, onAdd, recommendations, children }: TimelineProps) {
   const { track: visible, visibleGroups, toggle, setOpen } = recommendations;
   const expanded = visibleGroups.filter((g) => g.expanded);
   function toggleGroup(start: number) {
     toggle(start);
     setOpen(false);
-    onSeek(start);
   }
   const track = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(880);
@@ -71,8 +72,8 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
 
   return (
     <GlassCard className="clip-timeline overflow-hidden">
-      <div className="clip-bar flex-wrap">
-        <h2>精读时间轴</h2>
+      <div className="clip-bar clip-timeline-bar">
+        <h2>时间轴</h2>
         <div className="flex items-center gap-1">
           <button type="button" className="clip-icon" disabled={zoom <= 1}
             title="缩小时间轴" aria-label="缩小时间轴" onClick={() => setZoom(Math.max(1, Math.floor(zoom / 2)))}>
@@ -84,7 +85,15 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
             <ZoomIn size={16} />
           </button>
         </div>
-        <div className="ml-auto flex flex-wrap gap-2 items-center">
+        {expanded.map((g) => (
+          <button key={g.start_frame} type="button" className="clip-badge clip-group-tag clip-collapse"
+            style={g.tint} aria-expanded aria-label={"收起 " + shotRange(g)}
+            onClick={() => toggleGroup(g.start_frame)}>
+            <ChevronUp size={14} />收起 {shotRange(g)}
+          </button>
+        ))}
+        {children}
+        <div className="flex flex-wrap gap-2 items-center">
           <button type="button" className="clip-button theme-btn-secondary" disabled={current === 0}
             onClick={() => onSeek(current - 1)} title="上一帧（←）">
             <ChevronLeft size={16} />上一帧
@@ -103,7 +112,6 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
         <div className="clip-track-labels">
           <span>视频轨</span>
           <span>镜头轨</span>
-          {expanded.length > 0 && <span>推荐段</span>}
         </div>
         <div ref={track} className="clip-scroll">
           <div className="clip-track" style={{ width: zoom * 100 + "%" }}>
@@ -117,7 +125,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
                 </span>
               ))}
             </div>
-            <Strip source={source} tiles={tiles} segments={visible} />
+            <Strip source={source} tiles={tiles} segments={segments} />
             <input type="range" aria-label="时间轴定位" min={0} max={source.duration_ms} step={1}
               value={Math.round(elapsed)} className="clip-scrub" onChange={(event) =>
                 onSeek(frameAt(source, event.currentTarget.valueAsNumber))} />
@@ -140,19 +148,6 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
                 );
               })}
             </div>
-            {expanded.length > 0 && <div className="clip-track-segments">
-              {expanded.map((g) => {
-                const start = frameTime(source, g.start_frame);
-                const size = (frameTime(source, g.end_frame) - start) / source.duration_ms;
-                const text = shotRange(g) + " · " + groupName;
-                return <button type="button" className="clip-interval clip-recommendation" key={g.start_frame}
-                  style={{ ...g.tint, left: start / source.duration_ms * 100 + "%", width: size * 100 + "%" }}
-                  title={"收起" + text} aria-expanded aria-label={"收起" + text} aria-current={current >= g.start_frame && current < g.end_frame}
-                  onClick={() => toggleGroup(g.start_frame)}>
-                  {size * totalWidth > 176 ? "收起 " + text : groupName}
-                </button>;
-              })}
-            </div>}
             <div className="clip-needle" style={{ left: (fraction * 100) + "%" }} />
             {visible.slice(1).map(({ start }) => (
               <button key={start} type="button" className="clip-marker" aria-pressed={cut === start}

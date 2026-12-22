@@ -32,6 +32,11 @@ export interface ClipDetail extends ClipSource {
   confirmed_cuts: number[] | null
   version: number
 }
+export interface ThumbnailIndex {
+  frames: number[];
+  columns: number;
+  rows: number;
+}
 export interface ClipExport {
   id:number
   status:'queued'|'processing'|'ready'|'failed'
@@ -101,6 +106,10 @@ export const clipApi = {
     }),
   preview: (id: number, signal?: AbortSignal) => binary(`${source(id)}/preview`, signal),
   cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),
+  thumbnailIndex: (id: number, signal?: AbortSignal) =>
+    apiRequest<ThumbnailIndex | null>(source(id) + "/thumbnails", { signal }),
+  thumbnailSheet: (id: number, page: number, signal?: AbortSignal) =>
+    binary(`${source(id)}/thumbnails/${page}`, signal),
   frame: (id: number, n: number, signal?: AbortSignal) => binary(`${source(id)}/frames/${n}`, signal),
   saveCuts: (id: number, cuts: number[], version: number, confirm: boolean) =>
     api.patch<ClipDetail>(`${source(id)}/cuts`, { cuts, version, confirm }),

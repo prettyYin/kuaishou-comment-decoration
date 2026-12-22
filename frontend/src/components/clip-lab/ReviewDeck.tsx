@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LoaderCircle, Maximize, Minimize, Pause, Play, Repeat2, Scissors, SkipBack, SkipForward, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
 import { frameTime, timecode, type Segment } from "./reviewClock";
 import { SourceFrame } from "./SourceFrame";
+import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
 import { groupName, shotRange, RecommendationList, type GroupState } from "./RecommendationList";
 
@@ -98,17 +99,24 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
   const list = useRef<HTMLDivElement>(null);
   const opened = state.open && state.visible;
   const active = state.rows.findIndex((s) => s.end > preview.frame && !(s.header && s.group?.expanded));
-  const activeStart = state.rows[active]?.start;
+  const activeRow = state.rows[active];
   const numberWidth = Math.max(String(state.rows.at(-1)?.shot ?? 0).length, 2,
     ...state.visibleGroups.map((g) => shotRange(g).length + 0.5)) + "ch";
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = list.current;
     const row = el?.querySelector<HTMLElement>('[data-active="true"]');
     if (!el || !row) return;
-    if (row.offsetTop < el.scrollTop || row.offsetTop + row.clientHeight > el.scrollTop + el.clientHeight) {
-      el.scrollTop = row.offsetTop - (el.clientHeight - row.clientHeight) / 2;
-    }
-  }, [activeStart, opened]);
+    const reveal = () => {
+      if (row.offsetTop < el.scrollTop || row.offsetTop + row.clientHeight > el.scrollTop + el.clientHeight) {
+        el.scrollTop = row.offsetTop - (el.clientHeight - row.clientHeight) / 2;
+      }
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(el);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [active, activeRow?.start, activeRow?.header, opened]);
 
   return (
     <GlassCard className="clip-shots overflow-hidden">
@@ -141,7 +149,8 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
                 aria-expanded={header ? group?.expanded : undefined} aria-label={action + title} aria-current={current}>
                 <span className="clip-shot-no" style={{ width: numberWidth }}>{number}</span>
                 <span className="clip-shot-thumb">
-                  <SourceFrame frame={header ? start : start + Math.floor((length - 1) / 2)} priority />
+                  <ShotThumbnail frame={header ? start : start + Math.floor((length - 1) / 2)}
+                    start={start} end={header ? start + 1 : end} />
                 </span>
                 <span className="clip-shot-meta">
                   <span className="flex items-center gap-1 tabular-nums">
