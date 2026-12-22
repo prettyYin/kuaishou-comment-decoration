@@ -22,7 +22,7 @@ from app.models import (
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
-    ClipLineEdit, ClipScriptOut, ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
+    ClipCleanOut, ClipLineEdit, ClipScriptOut, ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
 from app.services.clip_groups import MIN_SECONDS, reused
 from app.services.clip_actions import material_groups
@@ -202,7 +202,7 @@ def detail(source_id: int, db: DB, user: Reader) -> ClipDetail:
         **_summary(row).model_dump(), frame_times_ms=times, version=source.version,
         cuts=revision.cuts if revision else [], original_cuts=original or [],
         confirmed_cuts=confirmed, engine=(source.stream_info or {}).get("engine", ""),
-        script_enabled=settings.CLIP_SCRIPTS,
+        script_enabled=settings.CLIP_SCRIPTS, clean_enabled=settings.CLIP_CLEAN,
     )
 
 
@@ -528,3 +528,82 @@ def download_export(job_id: int, db: DB, user: Exporter) -> FileResponse:
         raise HTTPException(404, "导出文件已清理，请重新导出")
     return FileResponse(path, media_type="application/zip", filename=f"clips-{job.id}.zip",
                         headers=PRIVATE_MEDIA)
+
+
+def _clean_job(db: Session, source_id: int, revision: ClipRevision) -> ClipCleanOut | None:
+    if not settings.CLIP_CLEAN:
+        raise HTTPException(404, "未启用去字幕")
+    job = db.scalar(select(ClipJob).where(
+        ClipJob.source_id == source_id, ClipJob.kind == "clean", ClipJob.revision_id == revision.id,
+    ).order_by(ClipJob.id.desc()).limit(1))
+    if job is None:
+        return None
+    result = job.result or {}
+    out = ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=result.get("count", 0))
+    if job.status == "ready":
+        folder = media_path(result["root"])
+        if not all((folder / f).is_file() for f in ("clean.mp4", "preview.mp4", "clips.zip")):
+            out.status, out.error = "failed", "去字幕文件不完整，请重新生成"
+    return out
+
+
+@router.get("/sources/{source_id}/clean")
+def clean_status(source_id: int, db: DB, user: Reader) -> ClipCleanOut | None:
+    revision = _one(db, user, source_id, ready=True)[2]
+    return _clean_job(db, source_id, revision)
+
+
+@router.post("/sources/{source_id}/clean")
+def start_clean(source_id: int, payload: ClipExportIn, db: DB, user: Exporter) -> ClipCleanOut:
+    source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    if source.version != payload.version:
+        raise HTTPException(409, "切点版本已变更，请刷新后再生成")
+    previous = _clean_job(db, source_id, revision)
+    if previous and previous.status != "failed":
+        return previous
+    job = ClipJob(source_id=source_id, kind="clean", revision_id=revision.id, created_by=user.id)
+    db.add(job)
+    db.commit()
+    return ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=0)
+
+
+def _clean_file(db, user, job_id, name):
+    job = db.get(ClipJob, job_id)
+    if not settings.CLIP_CLEAN or not job or job.kind != "clean":
+        raise HTTPException(404, "去字幕任务不存在")
+    source = _one(db, user, job.source_id, ready=True)[0]
+    if job.status != "ready" or not job.result:
+        raise HTTPException(409, "去字幕尚未完成")
+    path = media_path(job.result["root"] + "/" + name)
+    if not path.is_file():
+        raise HTTPException(404, "去字幕文件不存在，请重试")
+    return path, source.work_key
+
+
+@router.get("/clean/{job_id}/preview")
+def clean_preview(job_id: int, db: DB, user: Reader) -> FileResponse:
+    return FileResponse(_clean_file(db, user, job_id, "preview.mp4")[0],
+                        media_type="video/mp4", headers=PRIVATE_MEDIA)
+
+
+@router.get("/clean/{job_id}/frames/{n}")
+def clean_frame(job_id: int, n: int, db: DB, user: Reader) -> Response:
+    from app.services.clip_clean import frame_jpeg
+
+    path, work = _clean_file(db, user, job_id, "clean.mp4")
+    db.commit()
+    try:
+        data = frame_jpeg(path, read_times(work), n)
+    except IndexError as exc:
+        raise HTTPException(400, "帧号超出范围") from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(409, "无法解码去字幕帧") from exc
+    return Response(data, media_type="image/jpeg", headers={**PRIVATE_MEDIA, "X-Frame-Index": str(n)})
+
+
+@router.get("/clean/{job_id}/download")
+def clean_download(job_id: int, db: DB, user: Exporter, full: bool = False) -> FileResponse:
+    filename = "clean.mp4" if full else "clips.zip"
+    return FileResponse(_clean_file(db, user, job_id, filename)[0],
+                        media_type="video/mp4" if full else "application/zip",
+                        filename=f"clean-{job_id}-{filename}", headers=PRIVATE_MEDIA)

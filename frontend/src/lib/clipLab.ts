@@ -27,6 +27,7 @@ export interface ClipSource {
 export interface ClipDetail extends ClipSource {
   engine: string
   script_enabled: boolean
+  clean_enabled: boolean
   frame_times_ms: number[]
   cuts: number[]
   original_cuts: number[]
@@ -62,6 +63,10 @@ export interface ClipExport {
   status:'queued'|'processing'|'ready'|'failed'
   progress:number
   error:string|null
+}
+export interface CleanJob extends ClipExport {
+  version: number;
+  count: number;
 }
 export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
 export interface ShotRange {
@@ -135,6 +140,12 @@ export const clipApi = {
       version, start_frame: group.start_frame, end_frame: group.end_frame, category, person,
     }),
   preview: (id: number, signal?: AbortSignal) => binary(`${source(id)}/preview`, signal),
+  cleanStatus: (id: number, signal: AbortSignal) =>
+    apiRequest<CleanJob | null>(source(id) + "/clean", { signal }),
+  startClean: (id: number, version: number) => api.post<CleanJob>(source(id) + "/clean", { version }),
+  cleanPreview: (job: number, signal: AbortSignal) => binary(`${path}/clean/${job}/preview`, signal),
+  cleanFrame: (job: number, n: number, signal?: AbortSignal) => binary(`${path}/clean/${job}/frames/${n}`, signal),
+  cleanDownload: (job: number, full: boolean) => binary(`${path}/clean/${job}/download?full=${full}`),
   cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),
   thumbnailIndex: (id: number, signal?: AbortSignal) =>
     apiRequest<ThumbnailIndex | null>(source(id) + "/thumbnails", { signal }),

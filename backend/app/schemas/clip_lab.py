@@ -83,6 +83,7 @@ class ClipFilters(BaseModel):
 class ClipDetail(ClipSourceOut):
     engine: str
     script_enabled: bool = False
+    clean_enabled: bool = False
     frame_times_ms: list[float]
     cuts: list[int]
     original_cuts: list[int]
@@ -104,6 +105,11 @@ class ClipExportOut(BaseModel):
     status: ClipStatus
     progress: int
     error: str | None
+
+
+class ClipCleanOut(ClipExportOut):
+    version: int
+    count: int
 
 
 class ClipLine(BaseModel):

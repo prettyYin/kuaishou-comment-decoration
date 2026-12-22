@@ -42,6 +42,21 @@
 .clip-screen { display: block; width: 100%; position: relative; flex: 1; min-height: 0; background-color: var(--clip-monitor-bg) }
 .clip-monitor .clip-screen:disabled { opacity: 1 }
 .clip-screen video, .clip-screen .clip-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.clip-input-video, .clip-output-video { position: absolute; inset: 0 }
+.clip-screen[data-view="original"] .clip-output-video,
+.clip-screen[data-view="clean"] .clip-input-video { visibility: hidden; opacity: 0 }
+.clip-screen[data-view="compare"] .clip-input-video { top: 19px; right: 50%; border-right: 1px solid #ffffff2e }
+.clip-screen[data-view="compare"] .clip-output-video { top: 19px; left: 50% }
+.clip-view-label { position: absolute; top: 0; left: 0; width: 50%; font-size: 11px; line-height: 19px; color: #dadbe0 }
+.clip-view-label:last-child { left: 50% }
+.clip-clean-bar, .clip-clean-files, .clip-view-switch, .clip-view-switch button { display: flex; align-items: center; gap: 5px }
+.clip-clean-bar { flex-wrap: wrap; justify-content: space-between; padding: 6px 10px; border-bottom: var(--clip-border); font-size: 12px; color: var(--text-secondary) }
+.clip-clean-bar [role="alert"] { color: var(--tone-rose-text) }
+.clip-view-switch { gap: 2px; background: var(--surface); border-radius: 9px; padding: 2px }
+.clip-view-switch button, .clip-clean-files button { padding: 4px 8px; border-radius: 7px; font-weight: 500 }
+.clip-clean-files button { padding-inline: 3px }
+.clip-view-switch button:hover, .clip-clean-files button:hover { color: var(--text-main); background: var(--surface-hover) }
+.clip-view-switch button[aria-pressed="true"] { background: var(--clip-selected); color: var(--accent-1) }
 .clip-still { visibility: hidden }
 .clip-frame {
   display: flex;

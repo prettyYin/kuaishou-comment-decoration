@@ -228,7 +228,8 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
           </button>
         </div>
       )}
-      <ReviewDeck source={source} segments={segments} preview={preview} cut={cut} recommendations={recommendations}
+      <ReviewDeck source={saved} unsaved={saving || dirty || committing || conflict}
+        segments={segments} preview={preview} cut={cut} recommendations={recommendations}
         onInspect={inspect} moveCut={move} deleteCut={remove} />
       <ReviewTimeline source={source} segments={segments} frame={preview.frame} cut={cut}
         onSeek={seek} onInspect={inspect} onAdd={add}

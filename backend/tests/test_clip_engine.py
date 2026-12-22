@@ -231,3 +231,72 @@ def test_rejects_invalid_media_and_missing_tool(ffmpeg, tmp_path, monkeypatch):
     with pytest.raises(engine.ClipEngineError, match="CLIP_FFPROBE"):
         engine.analyze(source, tmp_path)
     assert not (tmp_path / "index.json").exists()
+
+
+@pytest.mark.parametrize("audio", [False, True])
+def test_clean_preserves_short_shots_and_original_clock(tmp_path, ffmpeg, audio):
+    from zipfile import ZipFile
+
+    from app.services import clip_clean
+
+    colors = [1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 0]
+    source = _source(ffmpeg, tmp_path, colors, audio=audio)
+    original = source.read_bytes()
+    info = engine._index(source)
+    (tmp_path / "index.json").write_text(json.dumps(info))
+    # Substitute an all-intra silent render so CI only needs FFmpeg.
+    _ff(ffmpeg, "-i", source, "-an", "-c:v", "libx264", "-g", "1", tmp_path / "render.mp4")
+    cuts = [1, 3, 6, 10]
+    result = clip_clean.package(source, tmp_path, tmp_path, 2, "原片.mp4", 5, cuts, lambda _: None)
+    assert result["count"] == 5 and source.read_bytes() == original
+    assert _decoded_colors(ffmpeg, tmp_path / "clean.mp4") == colors
+    assert _decoded_colors(ffmpeg, tmp_path / "preview.mp4") == colors
+    for n in (0, 1, 4, 9, 10):
+        jpeg = clip_clean.frame_jpeg(tmp_path / "clean.mp4", info["frame_times_ms"], n)
+        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        assert img.mean(axis=(0, 1))[::-1].argmax() == colors[n]
+    with ZipFile(tmp_path / "clips.zip") as archive:
+        assert archive.testzip() is None
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["cuts"] == cuts and manifest["has_audio"] == audio
+        assert len(manifest["segments"]) == 5
+        restored = []
+        for seg in manifest["segments"]:
+            file = tmp_path / "clips" / seg["file"]
+            assert archive.read(seg["file"]) == file.read_bytes()
+            assert not seg["excluded"] and engine._index(file)["has_audio"] == audio
+            restored.extend(_decoded_colors(ffmpeg, file))
+        assert restored == colors
+
+
+def test_local_clean_renderer_vfr(ffmpeg, tmp_path):
+    """Run the real isolated model when the local test setup is installed."""
+    import os
+
+    from app.services import clip_clean
+
+    python = Path(os.getenv("CLIP_CLEAN_PYTHON", clip_clean.LOCAL / "clean-venv/Scripts/python.exe"))
+    model = Path(os.getenv("CLIP_CLEAN_MODEL", clip_clean.LOCAL / "models/migan.onnx"))
+    if not python.is_file() or not model.is_file():
+        pytest.skip("Local MI-GAN environment required")
+    source = tmp_path / "source.mp4"
+    _ff(ffmpeg, "-f", "lavfi", "-i", "color=c=gray:s=240x432:r=30:d=1",
+        "-vf", "drawbox=x=70:y=315:w=100:h=10:c=white:t=fill,setpts='if(lt(N,15),N,15+2*(N-15))'",
+        "-fps_mode", "vfr", "-c:v", "libx264", source)
+    info = engine._index(source)
+    assert len(set(np.diff(info["frame_pts"]))) > 1
+    (tmp_path / "index.json").write_text(json.dumps(info))
+    cuts = [1, 15, 21, 29]
+    rows = [dict(text="字幕示范", box=[.28, .72, .72, .76], confidence=.95,
+                 start_ms=t, end_ms=t+500) for t in (0, 500, 1000)]
+    clip_clean.render(source, tmp_path, cuts, rows, tmp_path, lambda _: None)
+    result = tmp_path / "render.mp4"
+    rendered = engine._index(result)
+    assert rendered["frame_times_ms"] == info["frame_times_ms"]
+    assert rendered["duration_ms"] == info["duration_ms"]
+    assert set(cuts) <= set(rendered["keyframes"])
+    pixels = _ff(ffmpeg, "-ss", "0.15", "-i", result, "-frames:v", "1",
+                 "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1")
+    frame = np.frombuffer(pixels, np.uint8).reshape(432, 240)
+    assert frame[316:324, 80:160].mean() < 220
+    assert abs(frame[0:20].mean() - 128) < 5

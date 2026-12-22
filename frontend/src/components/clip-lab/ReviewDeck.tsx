@@ -4,6 +4,7 @@ import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
 import { frameTime, timecode, type Segment } from "./reviewClock";
 import { SourceFrame } from "./SourceFrame";
+import { CleanMonitor } from "./CleanMonitor";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
 import { foldTitle, groupName, shotRange, type GroupState } from "./RecommendationList";
@@ -12,6 +13,7 @@ import { useSoundtrack, type Soundtrack } from "./useSoundtrack";
 
 interface DeckProps {
   source: ClipDetail;
+  unsaved: boolean;
   preview: Preview;
   recommendations: GroupState;
   segments: Segment[];
@@ -21,7 +23,7 @@ interface DeckProps {
   deleteCut: (frame: number) => void;
 }
 
-function Monitor({ preview, source, cut, audio }: Pick<DeckProps, "preview" | "source" | "cut"> & { audio?: HTMLAudioElement }) {
+function Monitor({ preview, source, cut, unsaved, audio }: Pick<DeckProps, "preview" | "source" | "cut" | "unsaved"> & { audio?: HTMLAudioElement }) {
   const box = useRef<HTMLDivElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -43,12 +45,11 @@ function Monitor({ preview, source, cut, audio }: Pick<DeckProps, "preview" | "s
 
   return (
     <div ref={box} className="clip-monitor glass-panel rounded-2xl" hidden={looping && !playing}>
-      <button type="button" className="clip-screen" onClick={() => toggle(cut)}
-        aria-label={playing ? "暂停预览" : "播放预览"} disabled={!ready}>
+      <CleanMonitor source={source} preview={preview} cut={cut} unsaved={unsaved}>
         <video ref={video} src={url || undefined} muted={muted || !!audio} preload="auto" playsInline
           aria-label="预览视频" onError={url ? onError : undefined} />
         {!playing && !looping && <SourceFrame frame={frame} mode="overlay" />}
-      </button>
+      </CleanMonitor>
       <div className="clip-monitor-tools">
         {!looping && <input type="range" className="clip-slider clip-position" min={0} max={source.frame_count - 1} step={1}
           value={frame} aria-label="定位原片帧" onChange={(e) => seek(e.currentTarget.valueAsNumber)} />}
@@ -259,7 +260,7 @@ export function ReviewDeck(props: DeckProps) {
   const sound = useSoundtrack(props.preview, props.source.id, props.source.script_enabled && props.cut == null);
   return <>
     <div className={props.cut == null ? "clip-deck" : props.preview.playing ? "clip-loop" : "hidden"}>
-      <Monitor preview={props.preview} source={props.source} cut={props.cut} audio={sound.audio} />
+      <Monitor preview={props.preview} source={props.source} cut={props.cut} unsaved={props.unsaved} audio={sound.audio} />
       {props.cut == null && <ShotList {...props} sound={sound} />}
     </div>
     {props.cut != null && <CompareFrames {...props} cut={props.cut} />}

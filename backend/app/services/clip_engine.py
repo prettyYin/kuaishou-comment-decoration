@@ -257,6 +257,23 @@ def frame_jpeg(source: Path, work_dir: Path, index: int) -> bytes:
     return _get_jpeg(source, _load_index(work_dir), index)
 
 
+def _audio_trim(info: dict, first: int, stop: int, input_id: int = 0) -> list[str]:
+    tb = Fraction(*info["time_base"])
+    audio = []
+    if info["has_audio"]:
+        # Cut both streams against the same absolute clock and preserve delayed onset.
+        rate = info["sample_rate"]
+        a0, a1 = round(first * tb * rate), round(stop * tb * rate)
+        samples = round((stop - first) * tb * 48000)
+        audio = [
+            "-map", f"{input_id}:{info['audio_stream']}", "-af",
+            f"asettb=1/{rate},atrim=start_pts={a0}:end_pts={a1},asetpts=PTS-({a0}),"
+            f"aresample=48000:async=1:first_pts=0,apad=whole_len={samples},atrim=end_sample={samples}",
+            "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+        ]
+    return audio
+
+
 def _encode(source: Path, info: dict, start: int, end: int, target: Path, *, preview=False) -> None:
     first = info["frame_pts"][start]
     stop = info["end_pts"] if end == info["frame_count"] else info["frame_pts"][end]
@@ -270,18 +287,7 @@ def _encode(source: Path, info: dict, start: int, end: int, target: Path, *, pre
         "-c:v", "libx264", "-preset", "veryfast", "-threads:v", "2",
         "-crf", "23" if preview else "17", "-pix_fmt", "yuv420p", "-bf", "0", "-g", "48",
     ]
-    audio = []
-    if info["has_audio"]:
-        # Cut both streams against the same absolute clock and preserve delayed onset.
-        rate = info["sample_rate"]
-        a0, a1 = round(first * tb * rate), round(stop * tb * rate)
-        samples = round((stop - first) * tb * 48000)
-        audio = [
-            "-map", f"0:{info['audio_stream']}", "-af",
-            f"asettb=1/{rate},atrim=start_pts={a0}:end_pts={a1},asetpts=PTS-({a0}),"
-            f"aresample=48000:async=1:first_pts=0,apad=whole_len={samples},atrim=end_sample={samples}",
-            "-c:a", "aac", "-b:a", "160k", "-ac", "2",
-        ]
+    audio = _audio_trim(info, first, stop)
     for seek in (True, False):
         _run([
             *_input(source, info, start, seek), *video, *audio,

@@ -41,6 +41,7 @@ def configure() -> None:
         APP_ENV="development", DEBUG="false", CLIP_LAB_DEV="true",
         CLIP_RECOMMENDATIONS=os.environ.get("CLIP_RECOMMENDATIONS", "true"),
         CLIP_SCRIPTS=os.environ.get("CLIP_SCRIPTS", "true"),
+        CLIP_CLEAN=os.environ.get("CLIP_CLEAN", "true"),
         DATABASE_URL="sqlite:///" + (STATE / "app.db").as_posix(),
         UPLOAD_DIR=str(STATE / "uploads"), CLIP_MEDIA_ROOT=str(MEDIA),
         FERNET_KEY=keys["fernet"], JWT_SECRET_KEY=keys["jwt"],

@@ -121,6 +121,7 @@ class Settings(BaseSettings):
     CLIP_LAB_DEV: bool = False
     CLIP_RECOMMENDATIONS: bool = False
     CLIP_SCRIPTS: bool = False
+    CLIP_CLEAN: bool = False
 
     FERNET_KEY: str = ""
     JWT_SECRET_KEY: str = ""

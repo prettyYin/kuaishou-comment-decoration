@@ -14,7 +14,10 @@ export function usePreview(source: ClipDetail) {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [frame, setFrame] = useState(0);
+  const [frame, setFrame] = useState(() => {
+    const initial = Number(new URLSearchParams(location.search).get("frame"));
+    return Number.isInteger(initial) && initial >= 0 && initial < source.frame_count ? initial : 0;
+  });
   const span = useRef<Span>({ startMs: 0, endMs: 0, loop: false });
 
   useEffect(() => {

@@ -85,7 +85,7 @@ def _claim() -> tuple[int, int] | None:
     with database.SessionLocal() as db:
         row = db.execute(
             select(ClipJob.id, ClipJob.attempt).where(available)
-            .order_by(ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
+            .order_by(ClipJob.kind == "clean", ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
         ).first()
         if row is None:
             return None
@@ -185,6 +185,14 @@ def _execute(job_id: int, attempt: int) -> dict:
         revision = db.get(ClipRevision, job.revision_id) if job.revision_id else None
         db.expunge_all()
 
+    if job.kind == "clean":
+        from app.services.clip_clean import generate
+
+        if (not source.work_key or source.deleted_at is not None or revision is None
+                or revision.source_id != source.id):
+            raise ValueError("找不到去字幕对应的成片或切点版本")
+        return generate(source, revision, progress)
+
     if job.kind == "script":
         from app.services.clip_script import analyze as transcribe
 
@@ -207,6 +215,8 @@ def _execute(job_id: int, attempt: int) -> dict:
             raise ValueError("找不到要导出的切点版本")
         return _package(source, revision, job_id, progress)
 
+    if job.kind != "analyze":
+        raise ValueError("未知的视频任务类型")
     from app.services.clip_engine import analyze
 
     work_key = f"FrameIndexes/{source.id}/{uuid4().hex}"
@@ -243,6 +253,9 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             _auto_group(db, source, revision)
             if settings.CLIP_SCRIPTS:
                 db.add(ClipJob(source_id=source.id, kind="script", created_by=job.created_by))
+            if settings.CLIP_CLEAN:
+                db.add(ClipJob(source_id=source.id, kind="clean", revision_id=revision.id,
+                               created_by=job.created_by))
         else:
             job.result = result
         db.commit()

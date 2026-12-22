@@ -477,3 +477,73 @@ def test_real_video_import_correct_reopen_and_export(client, super_admin_headers
             ], timeout=30)
             assert len(raw) == count * 64 * 96 * 3
             assert min(raw[pos::64 * 96 * 3]) > 220
+
+
+def test_clean_auto_retry_scope_and_version(client, super_admin_headers, product, fake_engine,
+                                            monkeypatch, db_session, operator_headers):
+    from app.services import clip_clean
+
+    h = super_admin_headers
+    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+    sid = upload(client, h, product)["source_id"]
+    url = f"{BASE}/sources/{sid}"
+    assert clip_worker.process_one()
+    assert client.get(url, headers=h).json()["clean_enabled"]
+    status = url + "/clean"
+
+    def start(version=1):
+        return client.post(status, headers=h, json={"version": version})
+
+    pending = client.get(status, headers=h).json()
+    assert pending["status"] == "queued"
+    assert start().json() == pending
+    assert client.get(f"{BASE}/clean/{pending['id']}/preview", headers=h).status_code == 409
+
+    def fail(*args):
+        raise RuntimeError("请检查去字幕环境")
+
+    monkeypatch.setattr(clip_clean, "generate", fail)
+    assert clip_worker.process_one()
+    assert client.get(status, headers=h).json()["error"] == "请检查去字幕环境"
+    new = start().json()
+    assert new["id"] != pending["id"]
+
+    def generate(source, revision, progress):
+        assert source.id == sid and revision.version == 1
+        progress(55)
+        folder = media_path("Clean/fixture")
+        folder.mkdir(parents=True)
+        for name in ("clean.mp4", "preview.mp4", "clips.zip"):
+            (folder / name).write_bytes(name.encode())
+        return {"root": "Clean/fixture", "count": len(revision.cuts) + 1}
+
+    monkeypatch.setattr(clip_clean, "generate", generate)
+    assert clip_worker.process_one()
+    done = start().json()
+    assert done["id"] == new["id"] and done["status"] == "ready" and done["count"] == 4
+    path = f"{BASE}/clean/{done['id']}"
+    assert client.get(path + "/download", headers=h).content == b"clips.zip"
+    assert client.get(path + "/download?full=true", headers=h).content == b"clean.mp4"
+    result = client.get(path + "/preview", headers=h)
+    assert result.content == b"preview.mp4" and "no-store" in result.headers["cache-control"]
+    assert client.get(path + "/frames/30", headers=h).status_code == 400
+    role = db_session.scalar(select(Role).where(Role.code == "operation_specialist"))
+    role.permissions = list(db_session.scalars(select(Permission).where(Permission.module == "clip_lab")))
+    db_session.commit()
+    for endpoint in (status, path + "/download", path + "/preview", path + "/frames/0"):
+        assert client.get(endpoint, headers=operator_headers).status_code == 404
+    role.permissions = [p for p in role.permissions if p.code == "clip_lab:read"]
+    user = db_session.scalar(select(User).where(User.username == "operator_test"))
+    user.brands.append(db_session.get(Brand, product["brand_id"]))
+    db_session.commit()
+    assert client.get(path + "/preview", headers=operator_headers).status_code == 200
+    assert client.get(path + "/download", headers=operator_headers).status_code == 403
+    assert client.post(status, headers=operator_headers, json={"version": 1}).status_code == 403
+    assert client.patch(url + "/cuts", headers=h,
+                        json={"version": 1, "cuts": [9, 10], "confirm": False}).status_code == 200
+    assert client.get(status, headers=h).json() is None
+    assert start().status_code == 409
+    assert start(2).json()["id"] != done["id"]
+    assert client.get(path + "/download", headers=h).content == b"clips.zip"
+    monkeypatch.setattr(settings, "CLIP_CLEAN", False)
+    assert client.get(path + "/preview", headers=h).status_code == 404

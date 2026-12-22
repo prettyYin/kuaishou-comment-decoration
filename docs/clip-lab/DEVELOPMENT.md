@@ -18,6 +18,30 @@
 
 已配置商品动作词库时，列表中类似「3~4」的行可展开为单镜，推荐段内部也能展开。普通页面仅显示镜头范围与时间。内部命名、开发样本与回归范围见[连续动作](recommendation-groups.md#同一模特的连续动作)。
 
+## 自动去字幕与逐镜核对
+
+1. 本机新导入成片在完成拆镜后自动排队，沿用原片识别的画面文字。已有成片或切点版本变化后，在播放器上方点「自动去字幕」。处理失败时可以重试。处理与查看均在本机完成。
+2. 处理完成后点「去字幕」单独播放修复结果，点「左右对照」同步查看左侧原片与右侧修复画面。可使用全屏、空格、左右逐帧及右侧镜头跳转。暂停后读取两边的原分辨率帧。右侧缩略图、切点校对和口播稿沿用原片。需要分享本机核对位置时，可在校对页地址末尾加 `?view=compare&frame=1830`，帧号从 0 开始。
+3. 「整片」下载保留原声的 MP4。「镜 ZIP」下载当前保存版本的全部独立镜头和清单，镜头组也按内部切点拆分。包含无字幕、无口播和 1～3 帧的镜头，保留原始时长。没有视觉质量打分或筛除。发布前仅检查文件、帧数和音轨是否齐全。原片、口播稿、画面文案以及已生成的旧版结果独立保存。
+4. OCR 每 500 毫秒采样。初版处理下方口播、中英双行、上方标题、角标和多行花字。保留底部 8% 区域，跳过含备案和参考提示等关键词的识别框。v1.1 在镜头交界处收窄覆盖时段，短插镜可延续相邻同位置字幕。顶部标题在两侧位置和文字相似时可以补齐最长 4 秒的漏识别。背景标识可能误检，短促动画、装饰字和细小英文可能残留。
+5. 修复使用本机 [MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN) 专用模型。仅处理文字附近区域，使用 ONNX Runtime CPU 逐帧补画。遮挡部分由周围像素推断，手部、首饰、衣纹、毛发和复杂图案可能出现变形或闪动。音轨按原片时间戳裁切并编码为 AAC。预览为最长边 960 的代理视频，交付文件使用原分辨率，奇数边补齐到偶数。
+
+### 本机去字幕环境
+
+本机入口启用 `CLIP_CLEAN`，主站默认关闭。沿用下文的 `CLIP_OCR_PYTHON`，另用 Python 3.12 隔离图像修复和语音识别依赖。在新 Windows 机器上，从项目根目录执行一次以下命令。已有环境可跳过。模型来自[固定版本](https://huggingface.co/andraniksargsyan/migan/tree/406830d0fa60666da0071c342ad2fbc8f30c5c64)，处理时校验 SHA-256，数据和模型均不进 Git。
+
+```powershell
+Set-Location backend
+$state = 'data/clip-lab'
+New-Item -ItemType Directory -Force -Path "$state/models" | Out-Null
+uv venv --python 3.12 "$state/clean-venv"
+uv pip install --python "$state/clean-venv/Scripts/python.exe" av==19.1.0 numpy==2.5.5 onnx==1.24.0 onnxruntime==1.20.1 opencv-python-headless==5.1.0.95 msvc-runtime==14.51.36231
+Invoke-WebRequest -Uri 'https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan.onnx' -OutFile "$state/models/migan.onnx"
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI-GAN/main/LICENSE' -OutFile "$state/models/migan.LICENSE"
+```
+
+也可分别用 `CLIP_CLEAN_PYTHON` 和 `CLIP_CLEAN_MODEL` 指定现有解释器和模型文件路径。任务复用 `clip_jobs`，按来源和切点版本查找，旧任务保留独立目录。`regions.json` 记录本地 OCR 和逐帧覆盖框，仅供开发核对，用户下载包中只含镜头和来源清单。
+
 ## 口播稿与画面文案
 
 1. 校对页右侧每行显示镜头缩略图、时间和对应的口播稿。点击文字定位画面，播放时当前句高亮。镜头组默认按时间合并子镜头的有效口播，长段落显示三行，点击「展开全文」阅读整段。点镜头组的缩略图或时间范围展开后，口播稿跟随各子镜头显示，组标题不重复列出文案。无口播的镜头只显示画面、时间和操作按钮，无占位文字。
@@ -77,10 +101,12 @@
 | `Cache/uploads` | 4 MiB 上传块。成功归档后清理，未完成分块在 24 小时后由后台定期清理。 |
 | `FrameIndexes` | 各成片的帧时间戳、切点、检测分数、封面和预览。播放使用预览，暂停对照时按原片时间戳取图。 |
 | `Exports` | 试导出 ZIP。保留历史文件，没有自动过期策略。 |
+| `Clean/<成片编号>/v<切点版本>/<任务目录>` | 去字幕整片、预览、全部独立 MP4、ZIP、镜头清单和本机文字区域。 |
 | `Samples/cut-test.mp4` | 这台开发机上生成的 6 秒样片。其他环境可用下方脚本复现。 |
 
 ## 本次验证
 
+- 去字幕试片按 12.4.7 第 25 版、12.16.1 第 1 版、12.18.7 第 5 版的已保存切点分别生成 63、77、62 个镜头，共 15,967 帧。整片和代理逐帧核对显示时间戳，逐镜核对音轨时长、帧数及 ZIP 内容。Edge 实测播放、暂停、跳转和逐帧对照。首轮均使用 `migan-ocr-v1`，12.4.7 对第 21 镜标题和片尾时刻表修正后以 `migan-ocr-v1.1` 重新生成，初版保留。抽帧可见衣纹变化和弧形装饰文字残留。未按画质筛选。
 - 基线为上游 main 的 `b06e1bbe7fa159d35dd3bbd1587f6396613d248e`，分支为 `feature/clip-lab`。使用隔离本机数据，不推送或合并远程代码。视频处理不调用通用大模型。
 - 前端 TypeScript 与 Vite 构建通过。原站单个脚本包超过 Vite 默认体积警告阈值。预览与 ZIP 在浏览器整包读取，长片和大型导出会增加内存占用。
 - Edge 实机从登录、重复导入、打开原帧、编辑、刷新恢复、确认到下载全部走通。一次选入两份相同文件，只新增一条成片。将 84 改至 83，刷新后读回 83，再恢复到 84 并确认。服务重启后同一版可重新下载。
@@ -101,7 +127,7 @@
 node --experimental-strip-types --test frontend/tests/shotScript.test.mjs
 Set-Location backend
 .\.venv\Scripts\python.exe scripts\make_clip_sample.py -o 'E:\HongMaiData\Samples\cut-check.mp4'
-.\.venv\Scripts\python.exe -m pytest -q tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
+.\.venv\Scripts\python.exe -m pytest -q tests/test_clip_clean.py tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
 ```
 
 ## 后续开发交接
@@ -109,4 +135,4 @@ Set-Location backend
 - [视频处理](engine-notes.md) 保留了检测公式、依赖和误差风险。[数据与任务](backend-notes.md) 记录分片、权限、任务恢复和版本。[开发者校对页](review-notes.md) 记录逐帧交互、缓存及冲突处理。
 - 物理切点只定位原片剪接。开发者校对用于建立标准答案。后续动作与组单独标记。例如同一模特的「旋转出料_抹黑眼圈_单手抹开_展示美好」可以组成完整素材，内部切点仍然存在。只有妆后效果展示才使用「展示美好」。动作分类词库等待真实样片完善。
 - 合成片用于检查程序是否准确执行切点。真实同机跳剪、遮挡、闪白、花字、运镜和渐变转场仍待验证。首批 5～10 条遮瑕液成片用于找难例。对照 OpenCV、PySceneDetect 和 TransNetV2 时按[实验方案](cut-experiment.md)分别报告漏切、误切、偏帧和短片误删。重复导入沿用缓存不能作为独立重算的证据。
-- 已支持连续动作分组、内部自动命名和口播回填。后续阶段包括去字幕、干净原料入库及裂变。现阶段没有去字幕结果，也没有用业务视频计算准确率。
+- 已支持连续动作分组、内部自动命名、口播回填和自动去字幕。当前保留全量修复结果供核对。后续阶段包括干净原料入库及裂变。

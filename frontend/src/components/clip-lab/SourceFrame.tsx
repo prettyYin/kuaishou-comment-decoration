@@ -11,7 +11,7 @@ interface Request {
 
 // A seek can queue dozens of uncached source frame decodes. Keep at most two
 // running and let the two comparison panes jump ahead of strip thumbnails.
-function createPool(id: number) {
+function createPool(id: number, clean: boolean) {
   const cache = new Map<number, Blob>();
   const jobs = new Map<number, Request>();
   let active = 0;
@@ -25,7 +25,8 @@ function createPool(id: number) {
     const controller = new AbortController();
     task.controller = controller;
     active++;
-    clipApi.frame(id, frame, controller.signal)
+    const load = clean ? clipApi.cleanFrame : clipApi.frame;
+    load(id, frame, controller.signal)
       .then((blob) => {
         if (!controller.signal.aborted) {
           cache.set(frame, blob);
@@ -43,6 +44,7 @@ function createPool(id: number) {
       });
   }
   return {
+    clean,
     watch(frame: number, priority: number, callback: Load) {
       const hit = cache.get(frame);
       if (hit) {
@@ -69,8 +71,8 @@ function createPool(id: number) {
 
 const FrameContext = createContext<ReturnType<typeof createPool> | null>(null);
 
-export function SourceFrames({ sourceId, children }: { sourceId: number; children: ReactNode }) {
-  const pool = useMemo(() => createPool(sourceId), [sourceId]);
+export function SourceFrames({ sourceId, children, clean = false }: { sourceId: number; children: ReactNode; clean?: boolean }) {
+  const pool = useMemo(() => createPool(sourceId, clean), [sourceId, clean]);
   useEffect(() => () => pool.dispose(), [pool]);
   return <FrameContext.Provider value={pool}>{children}</FrameContext.Provider>;
 }
@@ -105,7 +107,7 @@ export function SourceFrame({ frame, mode = "thumbnail", priority = false }: {
     };
   }, [frame, pool, visible, full, priority]);
 
-  const alt = "原片第 " + frame + " 帧";
+  const alt = (pool.clean ? "去字幕第 " : "原片第 ") + frame + " 帧";
   // The video is already paused underneath. Only cover it with a loaded
   // image for this exact frame, never with an empty or stale placeholder.
   if (mode === "overlay") {
