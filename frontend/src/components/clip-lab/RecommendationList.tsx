@@ -10,7 +10,7 @@ import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
 export const groupName = "KOL/KOC推荐";
-export const shotRange = (g: Recommendation) => "第 " + g.first_shot + "～" + g.last_shot + " 镜";
+export const shotRange = (g: Recommendation) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
 type DisplayGroup = Recommendation & { tint: CSSProperties; expanded: boolean };
@@ -157,8 +157,8 @@ export function RecommendationList({ state, preview, source }: {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <strong>{shotRange(g)}</strong>
-              <span className="clip-badge clip-group-tag">{g.category === "exclude" ? names.exclude : groupName}</span>
               {g.person && <span className="truncate">{g.person}</span>}
+              <span className="clip-badge clip-group-tag">{g.category === "exclude" ? names.exclude : groupName}</span>
             </div>
             <div className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
               {timecode(start)} – {timecode(end)} · {((end - start) / 1000).toFixed(2)} 秒

@@ -93,11 +93,11 @@
 .clip-group-row:hover { background: color-mix(in srgb, var(--group-tint) 12%, transparent) }
 .clip-group-chevron { transition: transform .15s; color: var(--text-secondary) }
 .clip-shot-info[aria-expanded=true] .clip-group-chevron { transform: rotate(90deg) }
-.clip-child-shot { padding-left: 16px; box-shadow: inset 3px 0 color-mix(in srgb, var(--group-tint) 45%, transparent) }
+.clip-child-shot { box-shadow: inset 3px 0 color-mix(in srgb, var(--group-tint) 45%, transparent) }
 :is(.clip-group-row, .clip-child-shot)[data-active=true] { background: color-mix(in srgb, var(--group-tint) 17%, transparent); box-shadow: inset 4px 0 var(--group-tint) }
 .clip-shot-info { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 12px 0 12px 16px; text-align: left }
-.clip-shot-no { font-size: 13px; min-width: 1.4em; color: var(--text-secondary); font-variant-numeric: tabular-nums }
-.clip-shot-thumb { width: 23%; min-width: 58px; max-width: 102px; aspect-ratio: 1.63; border-radius: 8px; overflow: hidden }
+.clip-shot-no { flex-shrink: 0; text-align: center; white-space: nowrap; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums }
+.clip-shot-thumb { flex-shrink: 0; width: 23%; min-width: 58px; max-width: 102px; aspect-ratio: 1.63; border-radius: 8px; overflow: hidden }
 .clip-shot-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 13px; font-weight: 500 }
 .clip-shot-play { background: var(--surface); border: var(--clip-border); border-radius: 50% }
 .clip-pair { grid-template-columns: repeat(2, minmax(0, 1fr)) }
@@ -168,9 +168,11 @@
   .clip-bar { flex-wrap: wrap; padding: 8px 10px }
   .clip-pair { gap: 8px }
   .clip-product { max-width: 130px; padding-inline: 7px }
-  .clip-shot-thumb { min-width: 40px }
-  .clip-shot-no { display: none }
-  .clip-shot-info { gap: 6px }
+  .clip-shot-thumb { width: 18%; min-width: 36px }
+  .clip-shot-no { font-size: 11px }
+  .clip-shot-info { gap: 6px; padding-left: 6px }
+  .clip-shot-meta .clip-group-tag { padding-inline: 4px }
+  .clip-shot-meta > :last-child { font-size: 11px; gap: 4px }
   .clip-neighbors { overflow-x: auto }
   .clip-neighbors button { min-width: 27px }
 }

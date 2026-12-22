@@ -125,7 +125,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
               {visible.map(({ start, end, excluded, shot, group, header }) => {
                 const offset = frameTime(source, start) / source.duration_ms;
                 const size = frameTime(source, end) / source.duration_ms - offset;
-                const label = header && group ? groupName + " · " + shotRange(group)
+                const label = header && group ? shotRange(group) + " · " + groupName
                   : "镜头 " + String(shot).padStart(2, "0") + (excluded ? " · 剔除" : "");
                 return (
                   <button key={start} className={"clip-interval" + (excluded ? " short" : group ? " clip-recommendation" : "")}
@@ -144,7 +144,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
               {expanded.map((g) => {
                 const start = frameTime(source, g.start_frame);
                 const size = (frameTime(source, g.end_frame) - start) / source.duration_ms;
-                const text = groupName + " · " + shotRange(g);
+                const text = shotRange(g) + " · " + groupName;
                 return <button type="button" className="clip-interval clip-recommendation" key={g.start_frame}
                   style={{ ...g.tint, left: start / source.duration_ms * 100 + "%", width: size * 100 + "%" }}
                   title={"收起" + text} aria-expanded aria-label={"收起" + text} aria-current={current >= g.start_frame && current < g.end_frame}

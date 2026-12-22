@@ -99,6 +99,8 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
   const opened = state.open && state.visible;
   const active = state.rows.findIndex((s) => s.end > preview.frame && !(s.header && s.group?.expanded));
   const activeStart = state.rows[active]?.start;
+  const numberWidth = Math.max(String(state.rows.at(-1)?.shot ?? 0).length, 2,
+    ...state.visibleGroups.map((g) => shotRange(g).length + 0.5)) + "ch";
   useEffect(() => {
     const el = list.current;
     const row = el?.querySelector<HTMLElement>('[data-active="true"]');
@@ -127,58 +129,40 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
           const current = i === active;
           const startMs = frameTime(source, start);
           const endMs = frameTime(source, end);
-          const title = "镜头 " + shot;
-          if (header && group) {
-            const label = groupName + " · " + shotRange(group);
-            const playing = preview.playing && preview.frame >= start && preview.frame < end;
-            return <div className="clip-shot clip-group-row" key={"group-" + start} data-active={current} style={group.tint}>
-              <button className="clip-shot-info" type="button" onClick={() => state.toggle(start)}
-                aria-expanded={group.expanded} aria-label={(group.expanded ? "收起" : "展开") + label}>
-                <ChevronRight size={17} className="clip-group-chevron" />
-                <span className="clip-shot-thumb"><SourceFrame frame={start} priority /></span>
-                <span className="clip-shot-meta">
-                  <span className="flex gap-2 items-center flex-wrap">
-                    <span className="clip-badge clip-group-tag">{groupName}</span>
-                    <span>{shotRange(group)}</span>
-                  </span>
-                  <span className="tabular-nums text-xs text-[var(--text-secondary)]">
-                    {timecode(startMs)} – {timecode(endMs)} · {group.last_shot - shot + 1} 个子片段
-                  </span>
-                </span>
-              </button>
-              <button type="button" className="clip-icon clip-shot-play" disabled={!preview.ready}
-                title="播放整段" aria-label={(playing ? "暂停" : "播放") + label}
-                onClick={() => playing ? preview.pause() : preview.play(startMs, endMs)}>
-                {playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
-              </button>
-              <button type="button" className="clip-icon" disabled={start === 0} title="检查推荐段入点"
-                aria-label={"检查推荐段入点 " + start} onClick={() => onInspect(start)}><Scissors size={16} /></button>
-            </div>;
-          }
+          const number = header && group ? shotRange(group) : String(shot).padStart(2, "0");
+          const title = header ? number + " · " + groupName : "镜头 " + shot;
+          const action = header ? (group?.expanded ? "收起" : "展开") : "定位";
+          const playing = preview.playing && preview.frame >= start && preview.frame < end;
+          const playLabel = (playing ? "暂停" : "播放") + title;
           return (
-            <div className={"clip-shot" + (group ? " clip-child-shot" : "")} key={start} data-active={current} style={group?.tint}>
-              <button type="button" className="clip-shot-info" onClick={() => preview.seek(start)}
-                aria-label={"定位" + title} aria-current={current}>
-                <span className="clip-shot-no">{String(shot).padStart(2, "0")}</span>
+            <div className={"clip-shot" + (header ? " clip-group-row" : group ? " clip-child-shot" : "")}
+              key={header ? "group-" + start : start} data-active={current} style={group?.tint}>
+              <button type="button" className="clip-shot-info" onClick={() => header ? state.toggle(start) : preview.seek(start)}
+                aria-expanded={header ? group?.expanded : undefined} aria-label={action + title} aria-current={current}>
+                <span className="clip-shot-no" style={{ width: numberWidth }}>{number}</span>
                 <span className="clip-shot-thumb">
-                  <SourceFrame frame={start + Math.floor((length - 1) / 2)} priority />
+                  <SourceFrame frame={header ? start : start + Math.floor((length - 1) / 2)} priority />
                 </span>
                 <span className="clip-shot-meta">
-                  <span className="tabular-nums">{timecode(startMs)} – {timecode(endMs)}</span>
+                  <span className="flex items-center gap-1 tabular-nums">
+                    {timecode(startMs)} – {timecode(endMs)}
+                    {header && <ChevronRight size={15} className="clip-group-chevron" />}
+                  </span>
                   <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
                     {start}–{end - 1} 帧
+                    {header && <span className="clip-badge clip-group-tag">{groupName}</span>}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
                   </span>
                 </span>
               </button>
               <button type="button" className="clip-icon clip-shot-play" disabled={!preview.ready}
-                title={"播放" + title} aria-label={"播放" + title}
-                onClick={() => preview.playing && current ? preview.pause() : preview.play(startMs, endMs)}>
-                {current && preview.playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
+                title={playLabel} aria-label={playLabel}
+                onClick={() => playing ? preview.pause() : preview.play(startMs, endMs)}>
+                {playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
               </button>
               <button type="button" className="clip-icon" disabled={start === 0}
                 title={start === 0 ? "首镜没有前置切点" : "检查该镜头的入点"}
-                aria-label={"检查切点 " + start} onClick={() => onInspect(start)}>
+                aria-label={(header ? "检查推荐段入点 " : "检查切点 ") + start} onClick={() => onInspect(start)}>
                 <Scissors size={16} />
               </button>
             </div>
