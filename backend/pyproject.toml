@@ -19,6 +19,8 @@ dependencies = [
     "python-multipart>=0.0.12",
     "pypinyin>=0.55.0",
     "pyyaml>=6.0.2",
+    "opencv-python-headless>=4.10,<5",
+    "numpy>=2,<3",
 ]
 
 [dependency-groups]
