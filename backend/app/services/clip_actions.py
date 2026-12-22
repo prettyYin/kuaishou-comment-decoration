@@ -127,6 +127,17 @@ def _continuous(left, right) -> bool:
     return False
 
 
+def recurring_views(work: Path, bounds: list[int], pairs: list[tuple[int, int]]) -> bool:
+    """Verify zero-based shot pairs independently of any product action vocabulary."""
+    wanted = {i for pair in pairs for i in pair}
+    try:
+        features = {n - 1: list(_features(images)) for n, images in samples(work, bounds) if n - 1 in wanted}
+    except (OSError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError, cv2.error):
+        LOG.warning("推荐段边界缩略图不可用，保留口播区间", exc_info=True)
+        return False
+    return all(_continuous(features.get(i, []), features.get(j, [])) for i, j in pairs)
+
+
 @dataclass
 class Match:
     shot: int

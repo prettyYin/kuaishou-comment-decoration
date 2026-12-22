@@ -109,8 +109,7 @@ export function SourceFrame({ frame, mode = "thumbnail", priority = false }: {
   // The video is already paused underneath. Only cover it with a loaded
   // image for this exact frame, never with an empty or stale placeholder.
   if (mode === "overlay") {
-    if (image?.frame !== frame) return null;
-    if (!image.url) return <span className="clip-still-error" role="status">原帧读取失败，显示预览画面</span>;
+    if (image?.frame !== frame || !image.url) return null;
     return <img key={image.url} className="clip-still" src={image.url} alt={alt} draggable={false}
       onLoad={e => { e.currentTarget.style.visibility = "visible"; }}
       onError={() => setImage(current => current === image ? { frame, url: null } : current)} />;

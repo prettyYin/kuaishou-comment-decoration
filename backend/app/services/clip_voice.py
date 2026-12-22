@@ -44,6 +44,30 @@ def _speech(samples, models: Path) -> list[tuple[float, float]]:
     return intervals
 
 
+def _music_similarity(samples: np.ndarray, t: float) -> float:
+    """Compare persistent spectral peaks in the mix. Silence contributes no evidence."""
+    center, radius = round(t * RATE), round(1.5 * RATE)
+    if center < radius or center + radius > len(samples):
+        return 0.0
+
+    def peaks(side):
+        # Median over overlapping 128 ms windows suppresses transient syllables.
+        # Local whitening discounts broadband loudness and recording EQ.
+        windows = np.lib.stride_tricks.sliding_window_view(side, 2048)[::256]
+        mag = np.abs(np.fft.rfft(windows * np.hanning(2048), axis=1))
+        typical = np.median(mag, axis=0)
+        baseline = np.convolve(typical, np.ones(15) / 15, mode="same")
+        contrast = np.log((typical + 1e-6) / (baseline + 1e-6))
+        band = np.maximum(0, contrast[8:500])
+        if band.max() < 1 or typical[8:500].max() < .01:
+            return np.zeros_like(band)
+        return band / np.linalg.norm(band)
+
+    left = peaks(samples[center - radius:center])
+    right = peaks(samples[center:center + radius])
+    return round(float(left @ right), 3)
+
+
 def _score(samples, model: Path, points: list[float]) -> dict[float, float]:
     import sherpa_onnx as sherpa
 
@@ -144,4 +168,5 @@ def extract(preview: Path, bounds: list[int], times: list[float], progress):
         progress(85)
     scenes = _scenes(preview, bounds)
     progress(95)
-    return speech, primary, secondary, transcript, scenes
+    music = {t: _music_similarity(samples, t) for t in points}
+    return speech, primary, secondary, transcript, scenes, music

@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from app.services.clip_groups import group_shots, reused
+from app.services.clip_groups import _confirmed_lines, group_shots, reused
+from app.services.clip_voice import RATE, _music_similarity
 
 
 @pytest.mark.parametrize("shots,expected", [
@@ -69,3 +70,56 @@ def test_reuse_needs_visual_similarity_and_rhythm():
     assert not reused(a, {**a, "signature": "5a" * 32})
     assert not reused(a, {**a, "lengths": [10, 21, 29, 40]})
     assert not reused(a, {**a, "duration_ms": 12200})
+
+
+def test_music_requires_common_tonal_content_on_both_sides():
+    t = np.arange(RATE * 4) / RATE
+    music = np.sin(2 * np.pi * 220 * t) + np.sin(2 * np.pi * 330 * t)
+    changed = np.where(t < 2, music, np.sin(2 * np.pi * 710 * t))
+    assert _music_similarity(music, 2) > .95
+    assert _music_similarity(changed, 2) < .35
+    assert _music_similarity(np.where(t < 2, music, 0), 2) == 0
+    assert _music_similarity(music, .3) == 0
+
+
+def test_repeated_intro_and_unspoken_outro_need_visual_and_music_evidence():
+    times = [0, 11, 14, 18, 22, 26, 30, 32, 34, 36, 47]
+    bounds = [t * 30 for t in times]
+    changes = {11: .39, 14: .12, 30: .31, 36: .41}
+    scenes = np.random.default_rng(24).normal(size=(10, 16, 16))
+    scenes[1] = scenes[5]
+    scenes[6:9] = scenes[4:1:-1]
+    script = [(1, 3, "我用的遮瑕液"), (11, 13, "左右对比"), (14, 16, "大家好，分享遮瑕液"),
+              (27, 29, "试试吧")]
+    music = {14: .52, 30: .48, 32: .43, 34: .61}
+
+    def run(scores, verify=lambda pairs: True, lines=script):
+        return group_shots(bounds, times, [(0, 30)], changes, changes, lines, scenes, scores,
+                           verify_views=verify)
+
+    first, second = run(music)
+    assert first["end_frame"] == second["start_frame"] == bounds[1]
+    assert second["end_frame"] == bounds[9]
+    assert second["opening"] == "左右对比" and second["closing"] == "试试吧"
+    assert second["duration_ms"] == 25000 and second["speech_ratio"] == .76
+    assert second["start_score"] == .39 and second["end_score"] == .41
+    assert second["lengths"] == [90, 120, 120, 120, 120, 60, 60, 60]
+    assert len(second["signature"]) == 8 * 16
+    assert run({})[1]["start_frame"] == bounds[2]
+    assert run({**music, 32: .1})[1]["end_frame"] == bounds[6]
+    assert run(music, lines=script + [(31, 32, "下一段口播")])[1]["end_frame"] == bounds[6]
+    unverified = run(music, verify=lambda pairs: False)[1]
+    assert (unverified["start_frame"], unverified["end_frame"]) == (bounds[2], bounds[6])
+    scenes[7] = np.zeros((16, 16))
+    assert run(music)[1]["end_frame"] == bounds[6]
+
+
+def test_corrected_text_never_shifts_to_an_adjacent_shot(tmp_path):
+    (tmp_path / "confirmed-lines.json").write_text('{"90-120":"校对台词"}', encoding="utf-8")
+    original = dict(start_frame=90, end_frame=240, opening="转写原文", closing="末句")
+    group = original.copy()
+    _confirmed_lines(tmp_path, [0, 90, 120, 240], [group])
+    assert group["opening"] == "校对台词" and group["opening_asr"] == original["opening"]
+    group = original.copy()
+    _confirmed_lines(tmp_path, [0, 90, 121, 240], [group])
+    assert group == original
