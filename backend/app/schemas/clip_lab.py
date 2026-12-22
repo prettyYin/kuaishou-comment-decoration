@@ -103,3 +103,49 @@ class ClipExportOut(BaseModel):
     status: ClipStatus
     progress: int
     error: str | None
+
+
+GroupCategory = Literal["person", "celebrity", "creator", "exclude"]
+
+
+class ClipGroupLabelIn(ClipExportIn):
+    start_frame: StrictInt = Field(ge=0)
+    end_frame: StrictInt = Field(gt=0)
+    category: GroupCategory | None
+    person: str | None = Field(default=None, max_length=64)
+
+
+class ClipGroupMatch(BaseModel):
+    source_id: int
+    original_name: str
+    first_shot: int
+    last_shot: int
+
+
+class ClipGroupOut(BaseModel):
+    start_frame: int
+    end_frame: int
+    first_shot: int
+    last_shot: int
+    speech_ratio: float
+    start_score: float | None
+    end_score: float | None
+    start_check: float | None
+    end_check: float | None
+    inner_score: float | None
+    cues: list[str]
+    opening: str
+    closing: str
+    category: GroupCategory | None
+    person: str | None
+    matches: list[ClipGroupMatch]
+
+
+class ClipGroupsOut(BaseModel):
+    version: int
+    status: ClipStatus | Literal["disabled", "skipped", "missing"]
+    progress: int = 0
+    message: str | None = None
+    stale: bool = False
+    editable: bool = False
+    groups: list[ClipGroupOut] = Field(default_factory=list)

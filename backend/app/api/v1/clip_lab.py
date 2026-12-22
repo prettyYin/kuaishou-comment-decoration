@@ -16,11 +16,15 @@ from app.api.deps import (
     get_db, require_permissions,
 )
 from app.config import settings
-from app.models import Brand, BrandSpu, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive
+from app.models import (
+    Brand, BrandSpu, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
+)
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
+    ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut,
     ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
+from app.services.clip_groups import MIN_SECONDS, reused
 from app.services.clip_lab_storage import (
     describe_upload, finish_upload, media_path, read_times, write_part,
 )
@@ -265,6 +269,127 @@ def save_cuts(source_id: int, payload: ClipCutsIn, db: DB, user: Editor) -> Clip
     ))
     db.commit()
     return detail(source_id, db, user)
+
+
+def _group_job(db: Session, source_id: int):
+    return db.scalar(select(ClipJob).where(
+        ClipJob.source_id == source_id, ClipJob.kind == "recommend",
+    ).order_by(ClipJob.id.desc()).limit(1))
+
+
+def _shot_indices(source: ClipSource, revision: ClipRevision) -> dict[int, int]:
+    return {frame: i for i, frame in enumerate([0, *revision.cuts, source.stream_info["frame_count"]])}
+
+
+def _related_groups(db: Session, user: User, source: ClipSource):
+    # Match only the latest job of other visible sources of this product.
+    latest = select(func.max(ClipJob.id)).join(ClipSource).where(
+        ClipSource.brand_id == source.brand_id, ClipSource.spu_id == source.spu_id,
+        ClipJob.kind == "recommend", ClipJob.source_id != source.id,
+    ).group_by(ClipJob.source_id)
+    rows = apply_brand_scope(
+        select(ClipSource, ClipRevision, ClipJob.result)
+        .join(ClipRevision, and_(ClipRevision.source_id == ClipSource.id,
+                                ClipRevision.version == ClipSource.version))
+        .join(ClipJob, ClipJob.source_id == ClipSource.id)
+        .where(ClipJob.id.in_(latest), ClipJob.status == "ready", ClipSource.deleted_at.is_(None))
+        .order_by(ClipSource.id), ClipSource.brand_id, user, source.brand_id, db,
+    )
+    for other, current, result in db.execute(rows):
+        indices = _shot_indices(other, current)
+        for group in result["groups"]:
+            start, end = group["start_frame"], group["end_frame"]
+            if start in indices and end in indices:
+                yield group, ClipGroupMatch(
+                    source_id=other.id, original_name=other.original_name,
+                    first_shot=indices[start] + 1, last_shot=indices[end],
+                )
+
+
+@router.get("/sources/{source_id}/recommendations")
+def recommendations(source_id: int, db: DB, user: Reader) -> ClipGroupsOut:
+    source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    if not settings.CLIP_RECOMMENDATIONS:
+        return ClipGroupsOut(version=source.version, status="disabled")
+    if not source.stream_info["has_audio"] or source.stream_info["duration_ms"] < MIN_SECONDS * 1000:
+        reason = "原片没有音轨" if not source.stream_info["has_audio"] else f"成片短于 {MIN_SECONDS} 秒"
+        return ClipGroupsOut(version=source.version, status="skipped", message=reason)
+    job = _group_job(db, source.id)
+    out = ClipGroupsOut(version=source.version, status=job.status if job else "missing",
+                        editable=settings.CLIP_LAB_DEV)
+    if not job:
+        return out
+    out.progress, out.message = job.progress, job.error
+    if job.status != "ready":
+        return out
+    # A label is tied to exact frames. Never shift it to a neighbouring shot.
+    indices = _shot_indices(source, revision)
+    out.stale = db.get(ClipRevision, job.revision_id).cuts != revision.cuts
+    labels = {(r.start_frame, r.end_frame): r for r in db.scalars(
+        select(ClipGroupLabel).where(ClipGroupLabel.source_id == source.id)
+    )}
+    others = list(_related_groups(db, user, source)) if job.result["groups"] else []
+    for g in job.result["groups"]:
+        start, end = g["start_frame"], g["end_frame"]
+        if start not in indices or end not in indices:
+            continue
+        label = labels.get((start, end))
+        if label and label.category == "exclude" and not out.editable:
+            continue
+        out.groups.append(ClipGroupOut(
+            **g, first_shot=indices[start] + 1, last_shot=indices[end],
+            category=label.category if label else None, person=label.person if label else None,
+            matches=[ref for other, ref in others if reused(g, other)],
+        ))
+    if not out.groups:
+        out.message = "未检测到足够人声" if not job.result["speech"] else "未发现符合条件的推荐段"
+    return out
+
+
+def _group_edit(db: Session, user: User, source_id: int, version: int):
+    if not settings.CLIP_RECOMMENDATIONS or not settings.CLIP_LAB_DEV:
+        raise HTTPException(403, "当前未启用开发标注")
+    source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    if source.version != version:
+        raise HTTPException(409, "切点已更新，请刷新后再操作")
+    return source, revision, _group_job(db, source_id)
+
+
+@router.post("/sources/{source_id}/recommendations")
+def regroup(source_id: int, payload: ClipExportIn, user: Editor, db: DB) -> ClipGroupsOut:
+    source, revision, job = _group_edit(db, user, source_id, payload.version)
+    if not source.stream_info["has_audio"] or source.stream_info["duration_ms"] < MIN_SECONDS * 1000:
+        raise HTTPException(409, "当前成片不适合声纹分组")
+    if not job or job.status not in ("queued", "processing"):
+        db.add(ClipJob(source_id=source.id, kind="recommend", revision_id=revision.id,
+                       created_by=user.id))
+        db.commit()
+    return recommendations(source_id, db, user)
+
+
+@router.patch("/sources/{source_id}/recommendations/label")
+def label_group(source_id: int, payload: ClipGroupLabelIn, user: Editor, db: DB) -> ClipGroupsOut:
+    source, revision, job = _group_edit(db, user, source_id, payload.version)
+    start, end = payload.start_frame, payload.end_frame
+    indices = _shot_indices(source, revision)
+    if (not job or job.status != "ready" or start not in indices or end not in indices
+            or not any((g["start_frame"], g["end_frame"]) == (start, end) for g in job.result["groups"])):
+        raise HTTPException(409, "推荐段已变化，请刷新后再标注")
+    label = db.scalar(select(ClipGroupLabel).where(
+        ClipGroupLabel.source_id == source_id, ClipGroupLabel.start_frame == start,
+        ClipGroupLabel.end_frame == end,
+    ))
+    if payload.category:
+        if label is None:
+            label = ClipGroupLabel(source_id=source_id, start_frame=start, end_frame=end)
+            db.add(label)
+        label.category = payload.category
+        label.person = (payload.person or "").strip() or None if payload.category != "exclude" else None
+        label.revision_id, label.created_by = revision.id, user.id
+    elif label:
+        db.delete(label)
+    db.commit()
+    return recommendations(source_id, db, user)
 
 
 def _export_out(job: ClipJob) -> ClipExportOut:

@@ -65,6 +65,24 @@ class ClipRevision(Base, TimestampMixin):
     created_by: Mapped[int] = mapped_column(BigIntType, ForeignKey("users.id"))
 
 
+class ClipGroupLabel(Base, TimestampMixin):
+    """Explicit developer labels stay separate from inferred ranges and cut edits."""
+    __tablename__ = "clip_group_labels"
+    __table_args__ = (
+        UniqueConstraint("source_id", "start_frame", "end_frame", name="uq_clip_group_range"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[BigIntPK]
+    source_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_sources.id"))
+    revision_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_revisions.id"))
+    start_frame: Mapped[int] = mapped_column(Integer)
+    end_frame: Mapped[int] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String(16))
+    person: Mapped[str | None] = mapped_column(String(64))
+    created_by: Mapped[int] = mapped_column(BigIntType, ForeignKey("users.id"))
+
+
 class ClipJob(Base, TimestampMixin):
     __tablename__ = "clip_jobs"
     __table_args__ = (

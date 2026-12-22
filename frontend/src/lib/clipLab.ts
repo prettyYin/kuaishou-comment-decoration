@@ -38,6 +38,34 @@ export interface ClipExport {
   progress:number
   error:string|null
 }
+export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
+export interface Recommendation {
+  start_frame: number;
+  end_frame: number;
+  first_shot: number;
+  last_shot: number;
+  speech_ratio: number;
+  start_score: number | null;
+  end_score: number | null;
+  start_check: number | null;
+  end_check: number | null;
+  inner_score: number | null;
+  cues: string[];
+  opening: string;
+  closing: string;
+  category: GroupCategory | null;
+  person: string | null;
+  matches: { source_id: number; original_name: string; first_shot: number; last_shot: number }[];
+}
+export interface Recommendations {
+  version: number;
+  status: ClipSource["status"] | "disabled" | "skipped" | "missing";
+  progress: number;
+  message: string | null;
+  stale: boolean;
+  editable: boolean;
+  groups: Recommendation[];
+}
 
 const path = "/api/v1/clip-lab";
 const source = (id: number) => `${path}/sources/${id}`;
@@ -63,6 +91,14 @@ export const clipApi = {
   list: (params: Record<string, number | string | undefined>, signal?: AbortSignal) =>
     apiRequest<PaginatedResponse<ClipSource>>(`${path}/sources`, { params, signal }),
   detail: (id: number) => api.get<ClipDetail>(source(id)),
+  groups: (id: number, signal?: AbortSignal) =>
+    apiRequest<Recommendations>(source(id) + "/recommendations", { signal }),
+  regroup: (id: number, version: number) =>
+    api.post<Recommendations>(source(id) + "/recommendations", { version }),
+  labelGroup: (id: number, version: number, group: Recommendation, category: GroupCategory | null, person: string) =>
+    api.patch<Recommendations>(source(id) + "/recommendations/label", {
+      version, start_frame: group.start_frame, end_frame: group.end_frame, category, person,
+    }),
   preview: (id: number, signal?: AbortSignal) => binary(`${source(id)}/preview`, signal),
   cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),
   frame: (id: number, n: number, signal?: AbortSignal) => binary(`${source(id)}/frames/${n}`, signal),

@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, Scissors, ZoomIn, ZoomOut } from "lucide-react";
 import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
+import { groupName, shotRange, type GroupState } from "./RecommendationList";
 import { frameAt, frameTime, timecode, type Segment } from "./reviewClock";
 import { SourceFrame } from "./SourceFrame";
 
@@ -31,9 +32,17 @@ interface TimelineProps {
   onSeek: (n: number) => void;
   onInspect: (n: number) => void;
   onAdd: () => void;
+  recommendations: GroupState;
 }
 
-export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect, onAdd }: TimelineProps) {
+export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect, onAdd, recommendations }: TimelineProps) {
+  const { track: visible, visibleGroups, toggle, setOpen } = recommendations;
+  const expanded = visibleGroups.filter((g) => g.expanded);
+  function toggleGroup(start: number) {
+    toggle(start);
+    setOpen(false);
+    onSeek(start);
+  }
   const track = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(880);
   const [zoom, setZoom] = useState(1);
@@ -94,6 +103,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
         <div className="clip-track-labels">
           <span>视频轨</span>
           <span>镜头轨</span>
+          {expanded.length > 0 && <span>推荐段</span>}
         </div>
         <div ref={track} className="clip-scroll">
           <div className="clip-track" style={{ width: zoom * 100 + "%" }}>
@@ -107,28 +117,44 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
                 </span>
               ))}
             </div>
-            <Strip source={source} tiles={tiles} segments={segments} />
+            <Strip source={source} tiles={tiles} segments={visible} />
             <input type="range" aria-label="时间轴定位" min={0} max={source.duration_ms} step={1}
               value={Math.round(elapsed)} className="clip-scrub" onChange={(event) =>
                 onSeek(frameAt(source, event.currentTarget.valueAsNumber))} />
             <div className="clip-track-segments">
-              {segments.map(({ start, end, excluded }, i) => {
+              {visible.map(({ start, end, excluded, shot, group, header }) => {
                 const offset = frameTime(source, start) / source.duration_ms;
                 const size = frameTime(source, end) / source.duration_ms - offset;
-                const label = "镜头 " + String(i + 1).padStart(2, "0") + (excluded ? " · 剔除" : "");
+                const label = header && group ? groupName + " · " + shotRange(group)
+                  : "镜头 " + String(shot).padStart(2, "0") + (excluded ? " · 剔除" : "");
                 return (
-                  <button key={start} className={"clip-interval" + (excluded ? " short" : "")}
-                    style={{ left: offset * 100 + "%", width: size * 100 + "%" }}
-                    type="button" title={label} aria-label={"定位到" + label}
+                  <button key={start} className={"clip-interval" + (excluded ? " short" : group ? " clip-recommendation" : "")}
+                    style={{ ...group?.tint, left: offset * 100 + "%", width: size * 100 + "%" }}
+                    type="button" title={label} aria-label={(header ? "展开" : "定位到") + label}
+                    aria-expanded={header ? false : undefined}
                     aria-current={start <= current && current < end}
-                    onClick={() => onSeek(start)}>
-                    {size * totalWidth >= 55 ? label : size * totalWidth >= 20 ? i + 1 : ""}
+                    onClick={() => header ? toggleGroup(start) : onSeek(start)}>
+                    {header ? (size * totalWidth >= 160 ? "› " + label : groupName)
+                      : size * totalWidth >= 55 ? label : size * totalWidth >= 20 ? shot : ""}
                   </button>
                 );
               })}
             </div>
+            {expanded.length > 0 && <div className="clip-track-segments">
+              {expanded.map((g) => {
+                const start = frameTime(source, g.start_frame);
+                const size = (frameTime(source, g.end_frame) - start) / source.duration_ms;
+                const text = groupName + " · " + shotRange(g);
+                return <button type="button" className="clip-interval clip-recommendation" key={g.start_frame}
+                  style={{ ...g.tint, left: start / source.duration_ms * 100 + "%", width: size * 100 + "%" }}
+                  title={"收起" + text} aria-expanded aria-label={"收起" + text} aria-current={current >= g.start_frame && current < g.end_frame}
+                  onClick={() => toggleGroup(g.start_frame)}>
+                  {size * totalWidth > 176 ? "收起 " + text : groupName}
+                </button>;
+              })}
+            </div>}
             <div className="clip-needle" style={{ left: (fraction * 100) + "%" }} />
-            {segments.slice(1).map(({ start }) => (
+            {visible.slice(1).map(({ start }) => (
               <button key={start} type="button" className="clip-marker" aria-pressed={cut === start}
                 style={{ left: frameTime(source, start) / source.duration_ms * 100 + "%" }}
                 onClick={() => onInspect(start)} title={"对比切点 · 第 " + start + " 帧"}

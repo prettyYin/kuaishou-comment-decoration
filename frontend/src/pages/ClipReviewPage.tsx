@@ -11,6 +11,7 @@ import { clipApi, type ClipDetail } from "@/lib/clipLab";
 import { ExportAction } from "@/components/clip-lab/ExportAction";
 import { ReviewDeck } from "@/components/clip-lab/ReviewDeck";
 import { ReviewTimeline } from "@/components/clip-lab/ReviewTimeline";
+import { useRecommendations } from "@/components/clip-lab/RecommendationList";
 import { SourceFrames } from "@/components/clip-lab/SourceFrame";
 import { sameCuts, segmentList } from "@/components/clip-lab/reviewClock";
 import { useCutDraft } from "@/components/clip-lab/useCutDraft";
@@ -61,6 +62,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   const draft = useCutDraft(source);
   const { cuts, saved, saving, dirty, problem, conflict } = draft;
   const segments = useMemo(() => segmentList(cuts, source.frame_count), [cuts, source.frame_count]);
+  const recommendations = useRecommendations(saved, saving || dirty || committing || conflict, segments);
   const removed = segments.filter((s) => s.excluded).length;
   const current = cut ?? preview.frame;
   const confirmed = saved.confirmed && !dirty && !saving;
@@ -224,10 +226,11 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
           </button>
         </div>
       )}
-      <ReviewDeck source={source} segments={segments} preview={preview} cut={cut}
+      <ReviewDeck source={source} segments={segments} preview={preview} cut={cut} recommendations={recommendations}
         onInspect={inspect} moveCut={move} deleteCut={remove} />
       <ReviewTimeline source={source} segments={segments} frame={preview.frame} cut={cut}
-        onSeek={seek} onInspect={inspect} onAdd={add} />
+        onSeek={seek} onInspect={inspect} onAdd={add}
+        recommendations={recommendations} />
       <div className="clip-toolbar">
         <div className="flex gap-1 items-center">
           <button className="clip-icon" title="上一切点（↑）" aria-label="检查上一切点" type="button"

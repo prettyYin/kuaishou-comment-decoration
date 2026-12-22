@@ -11,7 +11,8 @@
 5. 点剪刀检查前一镜的尾帧和后一镜的首帧。空格循环播放切点前后各半秒。左右键在主视图逐帧查看，在对照视图移动切点。上下键选相邻切点。S 新增，Delete 删除，Ctrl+Z 撤销，Esc 退出对照。帧号从 0 开始。
 6. 停止修改约 550 毫秒后保存草稿。「保存标注」另存确认结果。历史检测值、草稿和确认值相互独立。其他窗口提交了更新时会提示冲突。只在开发模式开放校正。普通用户的二次创作不进入训练。
 7. 「试导出」读取当前已保存的切点，可使用检测结果、草稿或确认值。ZIP 中有独立 MP4 和逐段映射表 `manifest.json`。对同一账号同一标注版本，再次点击会复用进行中的任务或现存 ZIP。试导出保留片内原声和原字幕，不计入裂变成片引用次数。
-8. 结束时可用 [stop_clip_lab.bat](../../stop_clip_lab.bat)。关闭浏览器不停止后台服务。建议在任务完成后停止。若中途停止，重启后处理进程会在租约过期后重新领取未完成的任务。
+8. [KOL/KOC推荐](recommendation-groups.md) 自动分组完成后，点击镜头列表中的彩色段落可以展开子片段。推荐段页签可以试听、查看依据和添加开发者标注。
+9. 结束时可用 [stop_clip_lab.bat](../../stop_clip_lab.bat)。关闭浏览器不停止后台服务。建议在任务完成后停止。若中途停止，重启后处理进程会在租约过期后重新领取未完成的任务。
 
 ## 页面实测
 
@@ -24,7 +25,7 @@
 | 位置 | 用途 |
 |---|---|
 | `127.0.0.1:15173` | 仅本机访问。FastAPI 提供网页构建产物及 API。独立视频进程负责分析、转码和导出。原站 8000、5173 端口不受影响。 |
-| `backend/data/clip-lab/` | 独立 SQLite 库、初始登录资料、开发密钥、服务及处理日志。迁移版本为 `86f98b0ad10a`。本机启动关闭 APScheduler 和飞书推送。 |
+| `backend/data/clip-lab/` | 独立 SQLite 库、初始登录资料、声纹模型、开发密钥、服务及处理日志。迁移版本为 `41d5be98c7a3`。本机启动关闭 APScheduler 和飞书推送。 |
 | `E:\HongMaiData` | 默认媒体根目录。可在首次启动前指定环境变量 `CLIP_MEDIA_ROOT`。已有数据迁移时应同时备份数据库和完整媒体目录。 |
 | `Originals` | 完整的原始文件。用品牌、商品及随机存储键归档。原文件名、来源和校验摘要保存在数据库中。 |
 | `Cache/uploads` | 4 MiB 上传块。成功归档后清理，未完成分块在 24 小时后由后台定期清理。 |
@@ -53,7 +54,7 @@
 ```powershell
 Set-Location backend
 .\.venv\Scripts\python.exe scripts\make_clip_sample.py -o 'E:\HongMaiData\Samples\cut-check.mp4'
-.\.venv\Scripts\python.exe -m pytest -q tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
+.\.venv\Scripts\python.exe -m pytest -q tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
 ```
 
 ## 后续开发交接

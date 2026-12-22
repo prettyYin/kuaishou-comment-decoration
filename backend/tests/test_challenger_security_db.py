@@ -29,8 +29,8 @@ def test_mysql8_ddl_offline_compilation_all_tables() -> None:
     """Verify MySQL DDL including the clip lab tables."""
     dialect = mysql.dialect()
     tables = list(Base.metadata.sorted_tables)
-    assert len(tables) == 38, f"Expected 38 tables, found {len(tables)}"
-    assert {"clip_sources", "clip_uploads", "clip_revisions", "clip_jobs"} <= {t.name for t in tables}
+    assert len(tables) == 39, f"Expected 39 tables, found {len(tables)}"
+    assert {"clip_sources", "clip_uploads", "clip_revisions", "clip_jobs", "clip_group_labels"} <= {t.name for t in tables}
 
     non_fk_id_cols = {
         "updated_by",

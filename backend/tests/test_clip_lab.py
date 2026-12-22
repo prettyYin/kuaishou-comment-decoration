@@ -222,7 +222,7 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     op = operator_headers
     assert client.get(url, headers=op).json()["total"] == 0
     assert client.get(url, headers=op, params=product).status_code == 403
-    for tail in ("", "/cover", "/preview", "/frames/0"):
+    for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations"):
         assert client.get(f"{url}/{sid}{tail}", headers=op).status_code == 404
     for tail in ("", "/download"):
         assert client.get(f"{BASE}/exports/{job_id}{tail}", headers=op).status_code == 404
@@ -232,6 +232,7 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(url, headers=op).json()["total"] == 1
     assert client.get(pending, headers=op).status_code == 404
     assert client.get(f"{url}/{sid}/cover", headers=op).status_code == 200
+    assert client.post(f"{url}/{sid}/recommendations", headers=op, json={"version": 1}).status_code == 403
     role.permissions = [p for p in role.permissions if p.code == "clip_lab:read"]
     db_session.commit()
     assert client.get(f"{BASE}/exports/{job_id}/download", headers=op).status_code == 403
@@ -242,6 +243,68 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(url, headers=h).json()["total"] == 0
     assert client.get(f"{BASE}/exports/{job_id}/download", headers=h).status_code == 404
     assert client.get(f"{BASE}/filters", headers=h).json() == {"creators": [], "batches": []}
+
+
+def test_recommendation_jobs_labels_and_revisions(client, super_admin_headers, product, fake_engine,
+                                                  db_session, monkeypatch):
+    from app.services import clip_groups
+
+    h = super_admin_headers
+    monkeypatch.setattr(settings, "CLIP_RECOMMENDATIONS", True)
+    old_analyze = clip_engine.analyze
+
+    def analyze(*args, **kwargs):
+        return {**old_analyze(*args, **kwargs), "duration_ms": 12000}
+
+    def groups(preview, cuts, times, progress):
+        assert preview.is_file() and times[-1] == 12000
+        progress(60)
+        return {"speech": True, "groups": [dict(
+            start_frame=0, end_frame=30, signature="a5" * 32, lengths=[10, 2, 10, 8],
+            duration_ms=12000, speech_ratio=0.98, cues=["个人体验口播"],
+            start_score=None, end_score=None, start_check=None, end_check=None, inner_score=0.81,
+            opening="分享", closing="试一下",
+        )]}
+
+    monkeypatch.setattr(clip_engine, "analyze", analyze)
+    monkeypatch.setattr(clip_groups, "analyze", groups)
+    sid = upload(client, h, product)["source_id"]
+    base = f"{BASE}/sources/{sid}"
+    url = base + "/recommendations"
+    assert client.get(url, headers=h).status_code == 409
+    assert clip_worker.process_one()
+    assert client.get(url, headers=h).json()["status"] == "queued"
+    clip_worker.backfill_groups()
+    assert client.post(url, headers=h, json={"version": 1}).json()["status"] == "queued"
+    assert clip_worker.process_one() and not clip_worker.process_one()
+    result = client.get(url, headers=h).json()["groups"][0]
+    assert result["category"] is None and "signature" not in result and not result["matches"]
+    label = {"version": 1, "start_frame": 0, "end_frame": 30, "category": "creator", "person": "甲"}
+    response = client.patch(url + "/label", headers=h, json=label)
+    assert response.json()["groups"][0]["category"] == "creator"
+    assert client.patch(url + "/label", headers=h, json={**label, "end_frame": 22}).status_code == 409
+    assert client.patch(base + "/cuts", headers=h, json={"version": 1, "confirm": False,
+                                                         "cuts": [10, 22]}).status_code == 200
+    assert client.patch(url + "/label", headers=h, json=label).status_code == 409
+    changed = client.get(url, headers=h).json()
+    assert changed["stale"] and changed["groups"][0]["last_shot"] == 3
+    assert changed["groups"][0]["person"] == "甲"
+    other = upload(client, h, product, b"other")["source_id"]
+    assert clip_worker.process_one() and clip_worker.process_one()
+    assert client.get(url, headers=h).json()["groups"][0]["matches"][0]["source_id"] == other
+    db_session.get(ClipSource, other).deleted_at = utcnow_naive()
+    db_session.commit()
+    assert not client.get(url, headers=h).json()["groups"][0]["matches"]
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
+    assert client.patch(url + "/label", headers=h, json={**label, "version": 2}).status_code == 403
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", True)
+    assert client.post(url, headers=h, json={"version": 2}).json()["status"] == "queued"
+    monkeypatch.setattr(clip_groups, "analyze", lambda *args: (_ for _ in ()).throw(ValueError("缺少模型")))
+    assert clip_worker.process_one()
+    assert client.get(url, headers=h).json()["status"] == "failed"
+    assert client.get(base, headers=h).json()["status"] == "ready"
+    assert client.get(base, headers=h).json()["version"] == 2
+    assert client.get(base + "/preview", headers=h).status_code == 200
 
 
 def test_real_video_import_correct_reopen_and_export(client, super_admin_headers, product, tmp_path):

@@ -40,7 +40,7 @@ if (-not (Test-ClipService)) {
     New-Item -ItemType Directory -Path $state -Force | Out-Null
     Push-Location $backend
     try {
-        & uv.exe sync --frozen --python 3.12
+        & uv.exe sync --frozen --group voice --python 3.12
         if ($LASTEXITCODE -ne 0) { throw 'Backend setup failed.' }
     } finally { Pop-Location }
     Push-Location $frontend

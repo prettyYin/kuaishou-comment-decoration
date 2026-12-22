@@ -17,11 +17,35 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import database
+from app.config import settings
 from app.models import ClipJob, ClipRevision, ClipSource, utcnow_naive
+from app.services.clip_groups import MIN_SECONDS
 from app.services.clip_lab_storage import media_path, purge_abandoned_uploads, read_times
 
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=45)
+
+
+def _auto_group(db, source: ClipSource, revision: ClipRevision) -> None:
+    info = source.stream_info or {}
+    if (settings.CLIP_RECOMMENDATIONS and info.get("has_audio")
+            and info["duration_ms"] >= MIN_SECONDS * 1000):
+        db.add(ClipJob(source_id=source.id, kind="recommend", revision_id=revision.id,
+                       created_by=source.created_by))
+
+
+def backfill_groups() -> None:
+    """Start once for existing sources. Failed jobs need an explicit retry."""
+    if not settings.CLIP_RECOMMENDATIONS:
+        return
+    with database.SessionLocal.begin() as db:
+        missing = select(ClipSource, ClipRevision).join(ClipRevision, (
+            (ClipRevision.source_id == ClipSource.id) & (ClipRevision.version == ClipSource.version)
+        )).where(ClipSource.work_key.is_not(None), ClipSource.deleted_at.is_(None),
+                 ~select(ClipJob.id).where(ClipJob.source_id == ClipSource.id,
+                                           ClipJob.kind == "recommend").exists())
+        for source, revision in db.execute(missing):
+            _auto_group(db, source, revision)
 
 
 def _claim() -> tuple[int, int] | None:
@@ -33,7 +57,8 @@ def _claim() -> tuple[int, int] | None:
     )
     with database.SessionLocal() as db:
         row = db.execute(
-            select(ClipJob.id, ClipJob.attempt).where(available).order_by(ClipJob.id).limit(1)
+            select(ClipJob.id, ClipJob.attempt).where(available)
+            .order_by(ClipJob.kind == "recommend", ClipJob.id).limit(1)
         ).first()
         if row is None:
             return None
@@ -133,6 +158,14 @@ def _execute(job_id: int, attempt: int) -> dict:
         revision = db.get(ClipRevision, job.revision_id) if job.revision_id else None
         db.expunge_all()
 
+    if job.kind == "recommend":
+        from app.services.clip_groups import analyze as group
+
+        if not source.work_key or revision is None or revision.source_id != source.id:
+            raise ValueError("找不到推荐段对应的切点版本")
+        times = read_times(source.work_key) + [source.stream_info["duration_ms"]]
+        return group(media_path(source.work_key) / "preview.mp4", revision.cuts, times, progress)
+
     if job.kind == "export":
         if revision is None or revision.source_id != source.id:
             raise ValueError("找不到要导出的切点版本")
@@ -165,8 +198,11 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             source.work_key = result["work_key"]
             source.stream_info = {k: v for k, v in info.items() if k != "cuts"}
             source.version = 1
-            db.add(ClipRevision(source_id=source.id, version=1, kind="original",
-                                cuts=info["cuts"], created_by=job.created_by))
+            revision = ClipRevision(source_id=source.id, version=1, kind="original",
+                                    cuts=info["cuts"], created_by=job.created_by)
+            db.add(revision)
+            db.flush()
+            _auto_group(db, source, revision)
         else:
             job.result = result
         db.commit()
@@ -204,6 +240,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     cleanup_at = 0.0
     logger.info("启动本机视频处理进程")
+    backfill_groups()
     while True:
         try:
             if time.monotonic() >= cleanup_at:

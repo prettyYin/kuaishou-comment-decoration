@@ -5,7 +5,7 @@ import { clipApi } from "@/lib/clipLab";
 type Load = (image: Blob | null) => void;
 interface Request {
   callbacks: Set<Load>;
-  urgent: boolean;
+  priority: number;
   controller?: AbortController;
 }
 
@@ -18,7 +18,8 @@ function createPool(id: number) {
   function run() {
     if (active >= 2) return;
     const queued = [...jobs].filter(([, task]) => !task.controller);
-    const next = queued.find(([, task]) => task.urgent) ?? queued[0];
+    const next = queued.find(([, task]) => task.priority === 2)
+      ?? queued.find(([, task]) => task.priority === 1) ?? queued[0];
     if (!next) return;
     const [frame, task] = next;
     const controller = new AbortController();
@@ -42,15 +43,15 @@ function createPool(id: number) {
       });
   }
   return {
-    watch(frame: number, urgent: boolean, callback: Load) {
+    watch(frame: number, priority: number, callback: Load) {
       const hit = cache.get(frame);
       if (hit) {
         callback(hit);
         return () => {};
       }
-      const job: Request = jobs.get(frame) ?? { callbacks: new Set(), urgent };
+      const job: Request = jobs.get(frame) ?? { callbacks: new Set(), priority };
       job.callbacks.add(callback);
-      job.urgent ||= urgent;
+      job.priority = Math.max(job.priority, priority);
       jobs.set(frame, job);
       run();
       return () => {
@@ -74,9 +75,10 @@ export function SourceFrames({ sourceId, children }: { sourceId: number; childre
   return <FrameContext.Provider value={pool}>{children}</FrameContext.Provider>;
 }
 
-export function SourceFrame({ frame, mode = "thumbnail" }: {
+export function SourceFrame({ frame, mode = "thumbnail", priority = false }: {
   frame: number;
   mode?: "thumbnail" | "compare" | "overlay";
+  priority?: boolean;
 }) {
   const full = mode !== "thumbnail";
   const pool = useContext(FrameContext)!;
@@ -92,7 +94,7 @@ export function SourceFrame({ frame, mode = "thumbnail" }: {
   useEffect(() => {
     if (!visible) return;
     let url: string | null;
-    const unwatch = pool.watch(frame, full, (blob) => {
+    const unwatch = pool.watch(frame, full ? 2 : priority ? 1 : 0, (blob) => {
       url = blob ? URL.createObjectURL(blob) : null;
       setImage({ frame, url });
     });
@@ -101,7 +103,7 @@ export function SourceFrame({ frame, mode = "thumbnail" }: {
       if (url) URL.revokeObjectURL(url);
       setImage(undefined);
     };
-  }, [frame, pool, visible, full]);
+  }, [frame, pool, visible, full, priority]);
 
   const alt = "原片第 " + frame + " 帧";
   // The video is already paused underneath. Only cover it with a loaded

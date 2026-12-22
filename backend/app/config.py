@@ -119,6 +119,7 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = str(BACKEND_DIR / "uploads")
     CLIP_MEDIA_ROOT: str = str(BACKEND_DIR / "data" / "clip-media")
     CLIP_LAB_DEV: bool = False
+    CLIP_RECOMMENDATIONS: bool = False
 
     FERNET_KEY: str = ""
     JWT_SECRET_KEY: str = ""
