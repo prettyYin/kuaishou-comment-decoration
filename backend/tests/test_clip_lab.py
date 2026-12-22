@@ -599,3 +599,45 @@ def test_clean_upgrade_keeps_archives_and_previous_playback(
         assert "root" not in item
         for action in ("preview", "download", "download?full=true"):
             assert client.get(f"{BASE}/clean/{item['id']}/{action}", headers=h).content == item["engine"].encode()
+
+
+def test_clean_trial_bound_to_source_and_revision(client, super_admin_headers, product, fake_engine,
+                                                  monkeypatch, db_session):
+    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    assert clip_worker.process_one()
+    source = db_session.get(ClipSource, sid)
+    folder = media_path(f"CleanTrials/{sid}/v1")
+    folder.mkdir(parents=True)
+    status = f"{BASE}/sources/{sid}/clean"
+    trial = status + "/trial/1"
+    report = dict(engine="propainter", source_id=sid, version=1, shot=4, source_sha256=source.content_sha256,
+                  baseline="migan-ocr-v1", start_frame=22, end_frame=30, fps=30, height=80,
+                  input_width=80, input_height=64, times={"total": 29, "inference": 20},
+                  prior_dirs=["private", "internal"])
+    metadata = folder / "report.json"
+    metadata.write_text(json.dumps(report))
+    (folder / "comparison.mp4").write_bytes(b"three")
+    assert client.get(status, headers=h).json()["trial"] is None
+    assert client.get(trial + "/comparison", headers=h).status_code == 404
+    (folder / "shot.mp4").write_bytes(b"one")
+    body = client.get(status, headers=h).json()
+    assert body["trial"]["shot"] == 4 and body["trial"]["times"]["inference"] == 20
+    assert "prior_dirs" not in body["trial"] and "source_sha256" not in body["trial"]
+    assert body["status"] == "queued" and not body["versions"]
+    assert client.get(trial + "/shot", headers=h).content == b"one"
+    assert client.get(trial + "/comparison", headers=h).content == b"three"
+    assert client.get(trial + "/report", headers=h).status_code == 422
+    assert client.get(status + "/trial/2/shot", headers=h).status_code == 404
+    assert client.get(trial + "/shot").status_code in (401, 403)
+    for change in ({"start_frame": 23}, {"shot": 1}, {"source_sha256": "other"}, {"version": 2}):
+        metadata.write_text(json.dumps({**report, **change}))
+        assert client.get(status, headers=h).json()["trial"] is None
+        assert client.get(trial + "/comparison", headers=h).status_code == 404
+    metadata.write_text("incomplete")
+    assert client.get(status, headers=h).json()["trial"] is None
+    metadata.write_text(json.dumps(report))
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
+    assert client.get(trial + "/comparison", headers=h).status_code == 404
+    assert client.get(status, headers=h).json()["trial"] is None

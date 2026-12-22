@@ -113,11 +113,30 @@ class ClipCleanVersion(BaseModel):
     count: int
 
 
+class ClipTrialTiming(BaseModel):
+    inference: float = Field(gt=0, allow_inf_nan=False)
+    total: float = Field(gt=0, allow_inf_nan=False)
+
+
+class ClipCleanTrial(BaseModel):
+    engine: Literal["propainter"]
+    baseline: Literal["migan-ocr-v1", "migan-ocr-v1.1"]
+    shot: int = Field(gt=0)
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(gt=0)
+    fps: int = Field(gt=0)
+    height: int = Field(gt=0)
+    input_width: int = Field(gt=0)
+    input_height: int = Field(gt=0)
+    times: ClipTrialTiming
+
+
 class ClipCleanOut(ClipExportOut):
     version: int
     count: int
     versions: list[ClipCleanVersion] = Field(default_factory=list)
     can_upgrade: bool = False
+    trial: ClipCleanTrial | None = None
 
 
 class ClipLine(BaseModel):

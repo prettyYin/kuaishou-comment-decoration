@@ -140,3 +140,24 @@ def test_persistent_title_uses_actual_observations_and_keeps_every_frame():
     assert np.array_equal(frames[:, :220], clean[:, :220])
     assert np.array_equal(frames[:, 320:], clean[:, 320:])
     assert frames[:, 235, 150:270].mean() < 200
+
+
+def test_trial_projection_boundaries_and_window_alignment():
+    from scripts.clip_propainter_trial import composite, windows
+
+    source = np.random.default_rng(7).integers(0, 255, (80, 90, 3), dtype=np.uint8)
+    frame = source.copy()
+    alpha = np.zeros((40, 90), np.float32)
+    alpha[10:30, 20:70] = 1
+    composite(frame, 20, np.full((20, 45, 3), 44, np.uint8), alpha)
+    assert (frame[30:50, 20:70] == 44).all()
+    frame[30:50, 20:70] = source[30:50, 20:70]
+    assert np.array_equal(frame, source)
+    for length in (4, 12, 13, 457, 458):
+        ids = np.arange(length)
+        seen = []
+        for a, b, inner, dest in windows(length, 12, 4):
+            assert 0 <= a < b <= length
+            assert np.array_equal(ids[a:b][inner], ids[dest])
+            seen.extend(ids[dest])
+        assert seen == ids.tolist()

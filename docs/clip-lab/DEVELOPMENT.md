@@ -44,6 +44,26 @@
 | 12.16.1 | 1 | 77 | 第 31 镜 2505 帧动画标题的红色底条有残留。 |
 | 12.4.7 | 25 | 63 | 第 12 镜 1030 帧中英双行字幕附近黑裙边缘呈锯齿，V1.1 更平滑。 |
 
+### ProPainter 单镜试片
+
+校对页出现「三版对比」时，可在弹窗内对比同一镜头的 V1、V2 和 ProPainter 局部修复结果。加 `?view=trial&frame=4530` 可定位原片中的帧。打开时若播放头在试片范围外，试片定位到首帧，退出后校对位置不变。左右方向键逐帧，点「2× 细节」后移动指针，三行放大相同位置。切换到「V3 完整画面」沿用同一帧。时间轴使用镜头内的相对时间。
+
+试片独立于整片去字幕任务。仅本机开发模式读取 `CleanTrials/<成片 ID>/v<切点版本>/` 下的 `report.json`、`comparison.mp4` 和 `shot.mp4`。服务对照成片的 SHA-256、切点版本、帧率和起止帧，禁止将单镜试片当作整片最新版。网页只发起本机媒体读取请求。两个视频分别是三版同期裁切画面和单镜原尺寸画面。保留单镜原声，合成前只在文字蒙版内改动原片。
+
+独立脚本 [clip_propainter_trial.py](../../backend/scripts/clip_propainter_trial.py) 用于本机离线评估。采用 [ProPainter 版本 3267825](https://github.com/sczhou/ProPainter/tree/326782529a63d997cab80ab21439b92ed422b3d3) 及 [v0.1.0 的三个模型文件](https://github.com/sczhou/ProPainter/releases/tag/v0.1.0)。[S-Lab 许可](https://github.com/sczhou/ProPainter/blob/main/LICENSE) 仅允许非商业用途，商用须另获许可。代码仓库和权重存放在本机忽略目录，未接入自动去字幕队列。
+
+本次试验使用独立 Python 3.12 环境、PyTorch 2.6.0 与 torchvision 0.21.0 的 CUDA 12.4 版本、NumPy 1.26.4、SciPy 1.15.3、opencv-python-headless 4.11.0.86、einops 和 FFmpeg。工作目录为 `backend/data/clip-lab/pp-lab`。以下参数适用于本次 30 fps、1080 × 1920 的第 62 镜。三个输入变量分别指向原片文件、V1 任务目录和 V2 任务目录。输出使用独立新目录，核对帧数、音轨、画面和时间后再将三个结果文件复制到试片目录，最后放入报告。
+
+```powershell
+.\env\Scripts\python.exe ..\..\..\scripts\clip_propainter_trial.py --repo repo --source $source --v1 $v1 --v2 $v2 --shot 62 --top 1160 --height 540 --width 576 --batch 3 --radius 3 --iters 12 --out $newFolder
+```
+
+脚本在原片 OCR 区域内利用整镜的像素变化提取固定字形，裁取 1080 × 540 区域，用 576 × 288 做单精度推理。RAFT 分批计算双向光流，光流补全和图像传播使用重叠时窗，时窗之间的中间结果暂存系统内存。每次修复最多使用 7 帧邻近画面及 4 帧参考画面。按时间距离加权合并重叠预测，放大回原尺寸后贴回文字区域。持续遮挡下的纹理需要推断。镜头上方角标和下方备案文字处于本次修复范围外。
+
+报告中的 `times.inference` 统计网络输入缩放、双向光流、光流补全、传播和补画。总用时从本轮脚本开始处理输入算到两段视频编码与帧数检查完成，包含模型加载和中间文件写入。环境安装、权重下载、短测和人工复核单独计算。`peak_mib` 表示 PyTorch 分配给张量的显存峰值，系统桌面、驱动和显存缓存另占空间。
+
+《12.18.7》第 62 镜实测共 458 帧，原片范围为 [4443, 4901)。GTX 1050 Ti 4 GB 的 PyTorch 分配峰值为 2430 MiB。推理 1092.268 秒，含读片、模型加载和编码共 1116.1 秒。验证了两段输出全部帧的时间戳、对比画面的三行顺序、音频包内容和时间戳。两套历史结果 135 个文件的 SHA-256 均保持不变。抽看 4530 帧时 V2 留下的项链和刺绣细节更多，4824 帧时 V3 的手部和白色产品轮廓更完整。
+
 ### 本机去字幕环境
 
 本机入口启用 `CLIP_CLEAN`，主站默认关闭。沿用下文的 `CLIP_OCR_PYTHON`，另用 Python 3.12 隔离图像修复和语音识别依赖。在新 Windows 机器上，从项目根目录执行一次以下命令。已有环境可跳过。模型来自[固定版本](https://huggingface.co/andraniksargsyan/migan/tree/406830d0fa60666da0071c342ad2fbc8f30c5c64)，处理时校验 SHA-256，数据和模型均不进 Git。

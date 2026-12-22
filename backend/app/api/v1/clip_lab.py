@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -22,7 +23,8 @@ from app.models import (
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
-    ClipCleanOut, ClipCleanVersion, ClipLineEdit, ClipScriptOut, ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
+    ClipCleanOut, ClipCleanTrial, ClipCleanVersion, ClipLineEdit, ClipScriptOut, ClipStatus,
+    ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
 from app.services.clip_clean import ENGINE as CLEAN_ENGINE
 from app.services.clip_groups import MIN_SECONDS, reused
@@ -560,10 +562,49 @@ def _clean_job(db: Session, source_id: int, revision: ClipRevision) -> ClipClean
     return out
 
 
+def _trial_path(source: ClipSource, name: str):
+    return media_path(f"CleanTrials/{source.id}/v{source.version}/{name}")
+
+
+def _clean_trial(source: ClipSource, revision: ClipRevision) -> ClipCleanTrial | None:
+    # A trial covers a single saved shot. It must never replace a complete clean job.
+    if not settings.CLIP_CLEAN or not settings.CLIP_LAB_DEV:
+        return None
+    try:
+        data = json.loads(_trial_path(source, "report.json").read_bytes())
+        trial = ClipCleanTrial.model_validate(data)
+        info = source.stream_info or {}
+        bounds = [0, *revision.cuts, info.get("frame_count")]
+        if (data.get("source_id") != source.id or data.get("version") != revision.version
+                or data.get("source_sha256") != source.content_sha256
+                or trial.fps != info.get("fps") or trial.height > info.get("height", 0)
+                or bounds[trial.shot-1:trial.shot+1] != [trial.start_frame, trial.end_frame]):
+            return None
+        for name in ("comparison.mp4", "shot.mp4"):
+            path = _trial_path(source, name)
+            if not path.is_file() or not path.stat().st_size:
+                return None
+        return trial
+    except (OSError, ValueError):
+        return None
+
+
 @router.get("/sources/{source_id}/clean")
 def clean_status(source_id: int, db: DB, user: Reader) -> ClipCleanOut | None:
-    revision = _one(db, user, source_id, ready=True)[2]
-    return _clean_job(db, source_id, revision)
+    source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    job = _clean_job(db, source_id, revision)
+    if job:
+        job.trial = _clean_trial(source, revision)
+    return job
+
+
+@router.get("/sources/{source_id}/clean/trial/{version}/{view}")
+def clean_trial_video(source_id: int, version: int, view: Literal["comparison", "shot"],
+                      db: DB, user: Reader) -> FileResponse:
+    source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    if source.version != version or _clean_trial(source, revision) is None:
+        raise HTTPException(404, "当前切点版本没有对应的试片")
+    return FileResponse(_trial_path(source, view + ".mp4"), media_type="video/mp4", headers=PRIVATE_MEDIA)
 
 
 @router.post("/sources/{source_id}/clean")

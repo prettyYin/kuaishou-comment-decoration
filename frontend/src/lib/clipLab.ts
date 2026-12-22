@@ -69,11 +69,24 @@ export interface CleanVersion {
   engine: string;
   count: number;
 }
+export interface CleanTrial {
+  engine: "propainter";
+  baseline: "migan-ocr-v1" | "migan-ocr-v1.1";
+  shot: number;
+  start_frame: number;
+  end_frame: number;
+  fps: number;
+  height: number;
+  input_width: number;
+  input_height: number;
+  times: { inference: number; total: number };
+}
 export interface CleanJob extends ClipExport {
   version: number;
   count: number;
   versions: CleanVersion[];
   can_upgrade: boolean;
+  trial: CleanTrial | null;
 }
 export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
 export interface ShotRange {
@@ -151,6 +164,8 @@ export const clipApi = {
     apiRequest<CleanJob | null>(source(id) + "/clean", { signal }),
   startClean: (id: number, version: number) => api.post<CleanJob>(source(id) + "/clean", { version }),
   cleanPreview: (job: number, signal: AbortSignal) => binary(`${path}/clean/${job}/preview`, signal),
+  cleanTrial: (id: number, version: number, view: "comparison" | "shot", signal: AbortSignal) =>
+    binary(`${source(id)}/clean/trial/${version}/${view}`, signal),
   cleanFrame: (job: number, n: number, signal?: AbortSignal) => binary(`${path}/clean/${job}/frames/${n}`, signal),
   cleanDownload: (job: number, full: boolean) => binary(`${path}/clean/${job}/download?full=${full}`),
   cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),

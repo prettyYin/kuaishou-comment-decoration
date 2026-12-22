@@ -6,6 +6,7 @@ import { PERMS } from "@/lib/permissions";
 import { clipApi, type CleanJob, type CleanVersion, type ClipDetail } from "@/lib/clipLab";
 import { frameTime } from "./reviewClock";
 import { SourceFrame, SourceFrames } from "./SourceFrame";
+import { TrialPlayer } from "./TrialPlayer";
 import type { Preview } from "./usePreview";
 
 const views = { original: "原片", clean: "去字幕", compare: "左右对照", versions: "新旧对比" } as const;
@@ -189,6 +190,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
     return mode === "compare" || mode === "versions" ? mode : "original";
   });
   const [selected, setSelected] = useState<number>();
+  const [trialOpen, setTrialOpen] = useState(() => new URLSearchParams(location.search).get("view") === "trial");
   const [baseline, setBaseline] = useState<number>();
   const older = versions.slice(1);
   const mode: View = view === "versions" && !older.length ? "compare" : view;
@@ -204,6 +206,8 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
   const active = current && !loading && cut == null ? mode : "original";
   const running = pending || job?.status === "queued" || job?.status === "processing";
   return <>
+    {trialOpen && job?.trial && <TrialPlayer source={source} trial={job.trial} initialFrame={preview.frame}
+      onDismiss={() => setTrialOpen(false)} />}
     {source.clean_enabled && cut == null && (editable || job || error) &&
       <div className="clip-clean-bar">
         {current && <>
@@ -213,6 +217,9 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
                 aria-pressed={mode === key} onClick={() => setView(key)}>
                 {loading && key === mode && <LoaderCircle size={12} className="animate-spin" />}{views[key]}
               </button>)}
+            {job?.trial && <button type="button" className="clip-trial-entry" aria-haspopup="dialog"
+              title={`第 ${job.trial.shot} 镜 · V1 / V2 / ProPainter`}
+              onClick={() => { preview.pause(); setTrialOpen(true); }}>三版对比</button>}
           </div>
           {mode === "versions" && prior
             ? <VersionPicker versions={older} selected={prior} change={setBaseline} old />
