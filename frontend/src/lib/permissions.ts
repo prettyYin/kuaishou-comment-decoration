@@ -21,6 +21,10 @@ export const PERMS = {
   MATERIAL_DELETE: "material:delete",
   RENAME_EXECUTE: "rename:execute",
   MATERIAL_RECOVER_TAG: "material:recover_tag",
+  CLIP_LAB_READ: "clip_lab:read",
+  CLIP_LAB_IMPORT: "clip_lab:import",
+  CLIP_LAB_ANNOTATE: "clip_lab:annotate",
+  CLIP_LAB_EXPORT: "clip_lab:export",
 
   // 包装订单
   ORDER_READ: "order:read",
@@ -125,6 +129,7 @@ export const PERMISSION_MODULE_LABELS: Record<string, string> = {
   live: "直播间监控",
   feishu: "飞书通知组",
   material: "素材台账",
+  clip_lab: "剪辑工作台",
   order: "包装订单",
   automation: "自动化规则",
   comment: "包装内容库",

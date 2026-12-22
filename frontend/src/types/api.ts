@@ -53,6 +53,7 @@ export interface BrandTreeItem extends BrandItem {
 // ---------------- Auth & RBAC ----------------
 
 export interface UserProfile {
+  clip_lab_dev?: boolean;
   id: number;
   username: string;
   display_name: string;

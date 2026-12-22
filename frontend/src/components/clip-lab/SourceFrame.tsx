@@ -1,0 +1,114 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ImageOff, LoaderCircle } from "lucide-react";
+import { clipApi } from "@/lib/clipLab";
+
+type Load = (image: Blob | null) => void;
+interface Request {
+  callbacks: Set<Load>;
+  urgent: boolean;
+  controller?: AbortController;
+}
+
+// A seek can queue dozens of uncached source frame decodes. Keep at most two
+// running and let the two comparison panes jump ahead of strip thumbnails.
+function createPool(id: number) {
+  const cache = new Map<number, Blob>();
+  const jobs = new Map<number, Request>();
+  let active = 0;
+  function run() {
+    if (active >= 2) return;
+    const queued = [...jobs].filter(([, task]) => !task.controller);
+    const next = queued.find(([, task]) => task.urgent) ?? queued[0];
+    if (!next) return;
+    const [frame, task] = next;
+    const controller = new AbortController();
+    task.controller = controller;
+    active++;
+    clipApi.frame(id, frame, controller.signal)
+      .then((blob) => {
+        if (!controller.signal.aborted) {
+          cache.set(frame, blob);
+          if (cache.size > 48) cache.delete(cache.keys().next().value!);
+          task.callbacks.forEach((callback) => callback(blob));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) task.callbacks.forEach((callback) => callback(null));
+      })
+      .finally(() => {
+        if (jobs.get(frame) === task) jobs.delete(frame);
+        active--;
+        run();
+      });
+  }
+  return {
+    watch(frame: number, urgent: boolean, callback: Load) {
+      const hit = cache.get(frame);
+      if (hit) {
+        callback(hit);
+        return () => {};
+      }
+      const job: Request = jobs.get(frame) ?? { callbacks: new Set(), urgent };
+      job.callbacks.add(callback);
+      job.urgent ||= urgent;
+      jobs.set(frame, job);
+      run();
+      return () => {
+        job.callbacks.delete(callback);
+        if (!job.callbacks.size && !job.controller) jobs.delete(frame);
+      };
+    },
+    dispose() {
+      jobs.forEach((job) => job.controller?.abort());
+      jobs.clear();
+      cache.clear();
+    },
+  };
+}
+
+const FrameContext = createContext<ReturnType<typeof createPool> | null>(null);
+
+export function SourceFrames({ sourceId, children }: { sourceId: number; children: ReactNode }) {
+  const pool = useMemo(() => createPool(sourceId), [sourceId]);
+  useEffect(() => () => pool.dispose(), [pool]);
+  return <FrameContext.Provider value={pool}>{children}</FrameContext.Provider>;
+}
+
+export function SourceFrame({ frame, full = false }: { frame: number; full?: boolean }) {
+  const pool = useContext(FrameContext)!;
+  const box = useRef<HTMLSpanElement>(null);
+  const [image, setImage] = useState<{ frame: number; url: string | null }>();
+  const [visible, setVisible] = useState(full);
+  useEffect(() => {
+    if (full || !box.current) return;
+    const observer = new IntersectionObserver(([item]) => setVisible(item.isIntersecting), { rootMargin: "70px" });
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, [full]);
+  useEffect(() => {
+    if (!visible) return;
+    let url: string | null;
+    const unwatch = pool.watch(frame, full, (blob) => {
+      url = blob ? URL.createObjectURL(blob) : null;
+      setImage({ frame, url });
+    });
+    return () => {
+      unwatch();
+      if (url) URL.revokeObjectURL(url);
+      setImage(undefined);
+    };
+  }, [frame, pool, visible, full]);
+
+  const alt = "原片第 " + frame + " 帧";
+  return (
+    <span ref={box} className="clip-frame">
+      {image?.frame === frame
+        ? image.url
+          ? <img src={image.url} alt={alt} className={full ? "object-contain" : "object-cover"} draggable={false} />
+          : <span className="inline-flex gap-1 text-xs" role="img" aria-label="读取失败">
+              <ImageOff size={16} />{full && "原帧加载失败"}
+            </span>
+        : full && <LoaderCircle className="animate-spin" size={20} aria-label="正在读取原帧" />}
+    </span>
+  );
+}

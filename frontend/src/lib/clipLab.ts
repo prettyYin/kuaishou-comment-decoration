@@ -1,0 +1,84 @@
+import { api, apiRequest } from "@/lib/api";
+import type { PaginatedResponse } from "@/types/api";
+
+export interface ClipSource {
+  id: number
+  brand_id: number
+  spu_id: number
+  brand_name: string
+  spu_name: string
+  original_name: string
+  size_bytes: number
+  created_at: string
+  created_by: number
+  creator_name: string
+  status: 'queued' | 'processing' | 'ready' | 'failed'
+  progress: number // 0–100
+  error: string | null
+  duration_ms: number
+  frame_count: number
+  width: number
+  height: number
+  fps: number
+  has_audio: boolean
+  segment_count: number
+  confirmed: boolean
+}
+export interface ClipDetail extends ClipSource {
+  engine: string
+  frame_times_ms: number[]
+  cuts: number[]
+  original_cuts: number[]
+  confirmed_cuts: number[] | null
+  version: number
+}
+export interface ClipExport {
+  id:number
+  status:'queued'|'processing'|'ready'|'failed'
+  progress:number
+  error:string|null
+}
+
+const path = "/api/v1/clip-lab";
+const source = (id: number) => `${path}/sources/${id}`;
+const binary = (url: string, signal?: AbortSignal) => apiRequest<Blob>(url, { binary: true, signal });
+
+export interface UploadProgress {
+  upload_id: number;
+  chunk_size: number;
+  received: number[];
+}
+export interface ImportResult {
+  source_id: number;
+  duplicate: boolean;
+}
+
+export interface ClipFilters {
+  creators: { id: number; name: string }[];
+  batches: { id: string; created_at: string; count: number }[];
+}
+
+export const clipApi = {
+  filters: (signal?: AbortSignal) => apiRequest<ClipFilters>(path + "/filters", { signal }),
+  list: (params: Record<string, number | string | undefined>, signal?: AbortSignal) =>
+    apiRequest<PaginatedResponse<ClipSource>>(`${path}/sources`, { params, signal }),
+  detail: (id: number) => api.get<ClipDetail>(source(id)),
+  preview: (id: number, signal?: AbortSignal) => binary(`${source(id)}/preview`, signal),
+  cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),
+  frame: (id: number, n: number, signal?: AbortSignal) => binary(`${source(id)}/frames/${n}`, signal),
+  saveCuts: (id: number, cuts: number[], version: number, confirm: boolean) =>
+    api.patch<ClipDetail>(`${source(id)}/cuts`, { cuts, version, confirm }),
+  startExport: (id: number, version: number) => api.post<ClipExport>(`${source(id)}/exports`, { version }),
+  exportStatus: (id: number) => api.get<ClipExport>(`${path}/exports/${id}`),
+  downloadExport: (id: number) => binary(`${path}/exports/${id}/download`),
+  retry: (id: number) => api.post(`${source(id)}/retry`),
+  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File) =>
+    api.post<UploadProgress>(`${path}/uploads`, { brand_id, spu_id, batch_id, filename: file.name, size_bytes: file.size }),
+  progress: (id: number) => api.get<UploadProgress>(`${path}/uploads/${id}`),
+  uploadPart(id: number, n: number, blob: Blob) {
+    const body = new FormData();
+    body.append("file", blob, "part");
+    return apiRequest(`${path}/uploads/${id}/parts/${n}`, { method: "PUT", body, isFormData: true });
+  },
+  complete: (id: number) => api.post<ImportResult>(`${path}/uploads/${id}/complete`),
+};

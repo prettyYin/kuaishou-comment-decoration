@@ -59,6 +59,8 @@ export async function apiRequest<T>(
     params?: Record<string, string | number | boolean | undefined | null>;
     headers?: Record<string, string>;
     isFormData?: boolean;
+    signal?: AbortSignal;
+    binary?: boolean;
   } = {}
 ): Promise<T> {
   const token = getStoredToken();
@@ -84,6 +86,7 @@ export async function apiRequest<T>(
     method: options.method || "GET",
     headers,
     body,
+    signal: options.signal,
   });
 
   const refreshedToken = res.headers.get("X-Refreshed-Token");
@@ -96,6 +99,7 @@ export async function apiRequest<T>(
     window.dispatchEvent(new CustomEvent("auth:unauthorized"));
   }
 
+  if (res.ok && options.binary) return (await res.blob()) as T;
   const contentType = res.headers.get("content-type") || "";
   let data: unknown = null;
   if (contentType.includes("application/json")) {
