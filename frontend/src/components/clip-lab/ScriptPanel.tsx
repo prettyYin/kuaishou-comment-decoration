@@ -7,7 +7,7 @@ import { PERMS } from "@/lib/permissions";
 import { clipApi, type AudioTrack, type ClipDetail, type ClipScript, type ScriptLine } from "@/lib/clipLab";
 import { shotRange, type GroupState } from "./RecommendationList";
 import { frameAt, frameTime, timecode, type Segment } from "./reviewClock";
-import { indexScript, type TimedLine } from "./shotScript";
+import { indexScript, isSpoken, type TimedLine } from "./shotScript";
 import type { Preview } from "./usePreview";
 import type { Soundtrack } from "./useSoundtrack";
 
@@ -24,7 +24,7 @@ function srtTime(ms: number) {
 }
 
 const words = (line: ScriptLine) => line.edit ?? line.text;
-const origin = { audio: "语音识别", matched: "语音与字幕匹配", confirmed: "已校对", screen: "画面文案" };
+const origin = { audio: "语音识别", matched: "语音与字幕匹配", confirmed: "已校对", screen: "" };
 
 export function useShotScript({ source, preview, state, segments, sound }: Props) {
   const { can } = useAuth();
@@ -33,7 +33,6 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   const [data, setData] = useState<ClipScript>();
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const [copy, setCopy] = useState(false);
   const [scope, setScope] = useState("all");
   const [editing, setEditing] = useState<number>();
   const [draft, setDraft] = useState("");
@@ -84,9 +83,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   const range = ranges.find((r) => r.key === scope) ?? ranges[0];
   const from = Math.round(frameTime(source, segments[range.first - 1].start));
   const all = data?.lines ?? [];
-  const screen = copy || (!!data && !all.some((l) => l.origin !== "screen"));
-  const rows = useMemo(() => byShot(range.first, range.last).filter(({ line }) =>
-    (line.origin === "screen") === screen), [byShot, range.first, range.last, screen]);
+  const rows = useMemo(() => byShot(range.first, range.last), [byShot, range.first, range.last]);
 
   async function retry() {
     try {
@@ -117,7 +114,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
       text.replace(/\r?\n(?:\s*\r?\n)*/g, "\r\n")).join("\r\n\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob(["\uFEFF", srt], { type: "application/x-subrip;charset=utf-8" }));
-    link.download = source.original_name.replace(/\.[^.]+$/, "") + "_" + range.label + (screen ? "_画面文案" : "_口播稿") + ".srt";
+    link.download = source.original_name.replace(/\.[^.]+$/, "") + "_" + range.label + "_口播稿.srt";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
@@ -130,14 +127,15 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   }
 
   const ready = data?.status === "ready";
-  const controls = ready && <div className="clip-script-tools">
+  const hasSpeech = ready && all.some(isSpoken);
+  const controls = ready && (hasSpeech || data.separated) && <div className="clip-script-tools">
     {data.separated && <select aria-label="试听音轨" value={sound.track} onChange={(e) => sound.select(e.target.value as AudioTrack)}>
       <option value="original">原声</option><option value="vocals">人声</option><option value="music">伴奏</option>
     </select>}
     {sound.loading && <LoaderCircle size={14} className="animate-spin" />}
-    <button type="button" className="clip-link" aria-pressed={detail} onClick={() => setDetail(!detail)}>
+    {hasSpeech && <button type="button" className="clip-link" aria-pressed={detail} onClick={() => setDetail(!detail)}>
       <TextCursorInput size={15} />{detail ? "合并显示" : "逐句查看"}
-    </button>
+    </button>}
   </div>;
 
   const tools = !source.script_enabled ? null : error || data?.status === "failed" ? <div className="clip-group-message" role="alert">
@@ -148,15 +146,12 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
     {!data ? "正在读取口播稿" : data.status === "queued" ? "口播稿已排队" :
       (data.progress < 30 ? "正在分离人声与伴奏" : data.progress < 60 ? "正在识别口播" : "正在核对画面文字")}
   </div> : <>
-    {detail && <div className="clip-script-tools clip-script-export">
+    {hasSpeech && detail && <div className="clip-script-tools clip-script-export">
       <span className="clip-export-label">导出范围</span>
       <select aria-label="文稿范围" value={range.key} onChange={(event) => setScope(event.target.value)}>
         {ranges.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
       </select>
-      {all.some((l) => l.origin === "screen") && all.some((l) => l.origin !== "screen") ?
-        <select aria-label="文字内容" value={screen ? "screen" : "speech"} onChange={(e) => setCopy(e.target.value === "screen")}>
-          <option value="speech">口播稿</option><option value="screen">画面文案</option>
-        </select> : <span>{screen && all.length ? "画面文案" : "口播"} · {rows.length} 句</span>}
+      {rows.length > 0 && <span>口播 · {rows.length} 句</span>}
       <button className="clip-link ml-auto" type="button" disabled={!rows.length} aria-label="复制文稿" title="复制当前范围文稿"
         onClick={async () => {
           try {
@@ -172,7 +167,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   </>;
 
   const selected = editing == null ? null : all[editing];
-  const modal = selected && <Modal open title={selected.origin === "screen" ? "编辑画面文案" : "编辑口播"} onClose={() => !saving && setEditing(undefined)}
+  const modal = selected && <Modal open title="编辑口播" onClose={() => !saving && setEditing(undefined)}
       subtitle={timecode(selected.start_ms) + " – " + timecode(selected.end_ms) + " · " + origin[selected.origin]}>
       <textarea className="clip-edit-line" autoFocus value={draft} aria-label="编辑文稿" maxLength={500}
         onChange={(e) => setDraft(e.target.value)} />
@@ -187,7 +182,7 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
           onClick={() => void save(draft.trim() === selected.text ? null : draft.trim())}><Check size={15} />保存</button>
       </div>
     </Modal>;
-  return { byRow, ready, detail, controls, tools, modal, edit: editable ? edit : undefined };
+  return { byRow, ready, hasSpeech, detail, controls, tools, modal, edit: editable ? edit : undefined };
 }
 
 interface TextProps {
@@ -232,7 +227,6 @@ export function ShotScript({ lines, source, preview, at, lastFrame, detail, load
     preview.seek(Math.min(lastFrame, Math.round(frameTime(source, target)) < start ? target + 1 : target));
   }
 
-  if (!lines.length) return <span className="clip-no-speech">未识别到口播</span>;
   if (detail) return <div className="clip-sentences">
       {lines.map(({ line, start, end, index }) => {
         const active = at != null && at >= start && at < end;
@@ -240,7 +234,7 @@ export function ShotScript({ lines, source, preview, at, lastFrame, detail, load
         return <div className="clip-line" key={index} aria-current={active}>
           <button type="button" className="clip-line-text" title={origin[line.origin] + " · " + timecode(start) + " – " + timecode(end)}
             onClick={() => seek(start)}>
-            <time>{timecode(start, false)}</time><span>{line.origin === "screen" && <small>画面文案</small>}{words(line)}</span>
+            <time>{timecode(start, false)}</time><span>{words(line)}</span>
           </button>
           <button type="button" className="clip-icon" disabled={!preview.ready || loading}
             title={playing ? "暂停" : "试听此句"} aria-label={(playing ? "暂停" : "试听") + words(line)}
@@ -257,12 +251,8 @@ export function ShotScript({ lines, source, preview, at, lastFrame, detail, load
     <div ref={box} className="clip-transcript" data-full={full}>
       {lines.map(({ index, line, start, end }, i) => {
         const prev = lines[i - 1]?.line;
-        const screen = line.origin === "screen";
-        const changed = prev && (prev.origin === "screen") !== screen;
-        const separator = i && !changed && !/[，。！？、…,.!?~～]$/.test(words(prev)) ? "，" : "";
+        const separator = prev && !/[，。！？、…,.!?~～]$/.test(words(prev)) ? "，" : "";
         return <span key={index}>
-          {changed && <br />}
-          {screen && (!prev || changed) && <small>画面文案</small>}
           {separator}<span className="clip-phrase" role="button" tabIndex={0} aria-current={index === current}
             title={origin[line.origin] + " · " + timecode(start) + " – " + timecode(end)}
             onClick={() => seek(start)} onKeyDown={(event) => {

@@ -28,10 +28,26 @@ test("跨镜语句在组内仅合并一次，同文的不同语句和编辑值�
   assert.equal(lookup(1, 3)[1].line.edit, "新文案");
 });
 
-test("无口播镜头留空，画面文案保留来源，移动切点后重新对应", () => {
-  const lines = [line(0, 500, "口播"), line(1200, 1400, "对照", "screen"), line(1200, 1400, "实拍", "screen")];
+test("无口播镜头留空，整片、镜头组和移动切点后均不混入画面文字", () => {
+  const lines = [line(0, 520, "口播"), line(1200, 1400, "对照", "screen"), line(1200, 1400, "实拍", "screen")];
   const lookup = indexScript(lines, [0, 500, 1200, 1400]);
   assert.deepEqual(lookup(2, 2), []);
-  assert.deepEqual(lookup(3, 3).map((r) => r.line.origin), ["screen", "screen"]);
-  assert.deepEqual(indices(indexScript(lines, [0, 500, 1400])(2, 2)), [1, 2]);
+  assert.deepEqual(lookup(3, 3), []);
+  assert.deepEqual(indices(lookup(1, 3)), [0]);
+  assert.deepEqual(indexScript(lines, [0, 500, 1400])(2, 2), []);
+  assert.equal(lines[1].text, "对照");
+});
+
+test("画面文案及歌曲不会干扰真实口播的编辑索引和跨镜去重", () => {
+  const lines = [
+    { ...line(0, 500, "背景歌"), is_speech: false },
+    line(0, 500, "对照", "screen"),
+    { ...line(500, 1300, "旁白", "matched"), is_speech: true, edit: "已编辑" },
+    line(1300, 2000, "引导语", "confirmed"),
+  ];
+  const lookup = indexScript(lines, [0, 500, 900, 2000]);
+  assert.deepEqual(lookup(1, 1), []);
+  assert.deepEqual(indices(lookup(1, 3)), [2, 3]);
+  assert.equal(lookup(3, 3)[0].line.edit, "已编辑");
+  assert.deepEqual(indexScript(lines.slice(0, 2), [0, 500])(1, 1), []);
 });

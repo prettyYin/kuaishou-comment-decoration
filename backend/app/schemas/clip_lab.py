@@ -111,6 +111,7 @@ class ClipLine(BaseModel):
     end_ms: int
     text: str
     origin: Literal["audio", "matched", "confirmed", "screen"]
+    is_speech: bool | None = None
     edit: str | None = None
 
 

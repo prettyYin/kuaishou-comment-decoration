@@ -44,6 +44,7 @@ export interface ScriptLine {
   end_ms: number;
   text: string;
   origin: "audio" | "matched" | "confirmed" | "screen";
+  is_speech?: boolean | null;
   edit: string | null;
 }
 export interface ClipScript {

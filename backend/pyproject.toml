@@ -28,6 +28,8 @@ dev = [
     "pytest>=8.3.0",
 ]
 voice = [
+    "ai-edge-litert==2.5.0",
+    "msvc-runtime==14.51.36231 ; python_full_version == '3.12.*' and platform_machine == 'AMD64' and sys_platform == 'win32'",
     "sherpa-onnx==2.0.4",
 ]
 

@@ -290,6 +290,45 @@ def test_script_queue_permissions_edit_reopen_and_restore(
     assert not clip_worker.process_one()
 
 
+def test_recheck_speech_preserves_indices_and_rejects_concurrent_edits(
+    client, super_admin_headers, product, fake_engine, monkeypatch,
+):
+    from app.services import clip_script, clip_speech
+    from scripts.clip_recheck_speech import recheck
+
+    monkeypatch.setattr(settings, "CLIP_SCRIPTS", True)
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    path = f"{BASE}/sources/{sid}/script"
+    lines = [
+        dict(start_ms=0, end_ms=300, text="展示", origin="screen"),
+        dict(start_ms=300, end_ms=600, text="歌词", origin="audio"),
+        dict(start_ms=600, end_ms=900, text="引导语", origin="confirmed", edit="用户文稿"),
+    ]
+    monkeypatch.setattr(clip_script, "analyze", lambda *_: dict(revision=1, separated=False, lines=lines))
+    assert clip_worker.process_one() and clip_worker.process_one()
+
+    def review(work, folder, result):
+        return {**result, "lines": [{**l, "is_speech": i == 2} for i, l in enumerate(result["lines"])]}
+
+    monkeypatch.setattr(clip_speech, "review", review)
+    assert recheck(sid) == (1, 2)
+    assert recheck(sid) == (1, 2)
+    data = client.get(path, headers=h).json()
+    assert [l["is_speech"] for l in data["lines"]] == [False, False, True]
+    assert data["lines"][2]["edit"] == "用户文稿"
+
+    def conflict(*args):
+        payload = dict(job_id=data["job_id"], revision=2, index=2, text="另一窗口编辑")
+        assert client.patch(path, headers=h, json=payload).is_success
+        return {**review(*args), "speech_filter": "new-version"}
+
+    monkeypatch.setattr(clip_speech, "review", conflict)
+    with pytest.raises(RuntimeError, match="文稿已更新"):
+        recheck(sid)
+    assert client.get(path, headers=h).json()["lines"][2]["edit"] == "另一窗口编辑"
+
+
 def test_action_names_are_private_even_when_speech_is_disabled(
     client, super_admin_headers, product, fake_engine, monkeypatch,
 ):

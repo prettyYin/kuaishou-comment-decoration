@@ -1,5 +1,8 @@
 """Small synthetic source-clock cases, independent of the optional speech models."""
+import numpy as np
+
 from app.services import clip_script as script
+from app.services import clip_speech
 
 
 def cue(start, text, y=.71):
@@ -40,8 +43,10 @@ def test_product_corrections_and_missing_ocr(tmp_path, monkeypatch):
     terms.write_text('{"回红可以":"口红可以"}', encoding="utf-8")
     result = script.analyze(tmp_path, [0, 500], False, lambda _: None, terms)
     assert not result["separated"] and result["lines"][0]["text"] == "口红可以不买"
+    assert result["lines"][0]["is_speech"] is False
     monkeypatch.setattr(script, "screen", lambda _: None)
     monkeypatch.setattr(script, "audio", lambda *_: dict(separated=False, speech=[(0, 1)], lines=[(0, 1, "原声")]))
+    monkeypatch.setattr(clip_speech, "_interpreter", lambda _: (_ for _ in ()).throw(ImportError("unavailable")))
     result = script.analyze(tmp_path, [0, 1000], True, lambda _: None)
     assert not result["ocr"] and result["lines"][0]["text"] == "原声"
 
@@ -59,3 +64,50 @@ def test_recheck_stretched_speech_on_source_clock(tmp_path, monkeypatch):
     raw["speech"] = [(1, 2)]
     assert script._recover_stretched(tmp_path, raw) == raw
     assert len(calls) == 2
+
+
+def test_speech_music_and_confirmed_intro_are_independent_of_screen_copy():
+    lines = [dict(start_ms=i * 480, end_ms=(i + 1) * 480, text=text, origin=origin)
+             for i, (text, origin) in enumerate([
+                 ("无字幕讲解", "audio"), ("歌曲", "audio"), ("有字幕的歌词", "matched"),
+                 ("配乐下的讲解", "matched"), ("引导语", "confirmed"), ("一镜到底文案", "screen"),
+             ])]
+    lines[1]["edit"] = "保留修改"
+    mix = np.array([[.92, .01, .1], [.01, .35, .96], [.02, .72, .95], [.06, .03, .92],
+                    [.01, .73, .97], [.92, .01, .01]])
+    vocals = mix.copy()
+    vocals[3] = [.94, .01, .08]
+    result = clip_speech.classify(lines, mix, vocals, lambda _: {})
+    assert [l["is_speech"] for l in result] == [True, False, False, True, True, False]
+    assert [{k: v for k, v in row.items() if k != "is_speech"} for row in result] == lines
+    assert "is_speech" not in lines[0]
+
+
+def test_uncertain_singing_needs_independent_narration_evidence():
+    scores = np.array([[.9, .0, .12], [.52, .18, .7], [.51, .22, .63]])
+    lines = [dict(start_ms=i * 480, end_ms=(i + 1) * 480, text="讲解或背景采样", origin="audio")
+             for i in range(3)]
+    hidden = clip_speech.classify(lines, scores, scores, lambda _: {})
+    assert [l["is_speech"] for l in hidden] == [True, False, False]
+    checked = clip_speech.classify(lines, scores, scores, lambda points: {p: .8 for p in points})
+    assert [l["is_speech"] for l in checked] == [True, True, False]
+
+
+def test_classification_uses_source_time_and_partial_windows():
+    scores = np.array([[1., 0., 0.], [0., 1., 0.]])
+    assert np.allclose(clip_speech._mean(scores, 360, 840), [.25, .75, 0])
+    assert np.allclose(clip_speech._mean(scores, 480, 481), [0, 1, 0])
+
+
+def test_opening_and_product_evidence_ignore_creative_edits():
+    lines = [dict(start_ms=0, end_ms=480, text="开场", origin="audio"),
+             dict(start_ms=480, end_ms=960, text="未知内容", origin="audio", edit="遮瑕")]
+    mix = np.array([[.24, .01, .65], [.13, .03, .85]])
+    vocals = np.array([[.65, .01, .03], [.40, .01, .06]])
+    def compare(points):
+        return {p: .58 for p in points}
+
+    result = clip_speech.classify(lines, mix, vocals, compare)
+    assert [l["is_speech"] for l in result] == [True, False]
+    lines[1].update(text="展示遮瑕效果", edit="未知内容")
+    assert clip_speech.classify(lines, mix, vocals, compare)[1]["is_speech"]

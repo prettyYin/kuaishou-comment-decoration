@@ -17,7 +17,7 @@ import numpy as np
 from pypinyin import lazy_pinyin
 
 from app.config import BACKEND_DIR
-from app.services import clip_voice
+from app.services import clip_speech, clip_voice
 from app.services.clip_engine import ClipEngineError, _run, _tool
 
 LOG = logging.getLogger(__name__)
@@ -329,4 +329,9 @@ def analyze(work: Path, times: list[float], has_audio: bool, progress, terms: Pa
         for row in detections:
             row["text"] = pattern.sub(lambda m: glossary[m.group()], row["text"])
     lines = compose(raw, detections or [], times, _dictionary(work / "confirmed-lines.json"))
-    return dict(engine=ENGINE, revision=1, separated=raw["separated"], ocr=detections is not None, lines=lines)
+    result = dict(engine=ENGINE, revision=1, separated=raw["separated"], ocr=detections is not None, lines=lines)
+    try:
+        return clip_speech.review(work, work / ENGINE, result)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        LOG.warning("声音分类失败，保留原稿，可用 clip_recheck_speech 重新复核", exc_info=True)
+        return result

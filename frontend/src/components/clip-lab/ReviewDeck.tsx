@@ -134,7 +134,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
     <GlassCard className="clip-shots overflow-hidden">
       <div className="clip-bar clip-shots-bar">
         <h2>镜头列表 <span>{state.track.length}</span></h2>
-        {source.script_enabled && <span className="clip-script-heading">口播稿</span>}
+        {script.hasSpeech && <span className="clip-script-heading">口播稿</span>}
         <span className="clip-format">{source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps</span>
         {script.controls}
       </div>
@@ -182,7 +182,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
                     <Scissors size={15} />
                   </button>
                 </div>
-                {script.ready && !(header && group?.expanded) && <ShotScript
+                {script.ready && script.byRow[i].length > 0 && <ShotScript
                   lines={script.byRow[i]} source={source} preview={preview} at={current ? at : undefined}
                   lastFrame={end - 1} detail={script.detail} edit={script.edit} loading={sound.loading} />}
               </div>
