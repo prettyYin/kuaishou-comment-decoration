@@ -44,3 +44,18 @@ def test_product_corrections_and_missing_ocr(tmp_path, monkeypatch):
     monkeypatch.setattr(script, "audio", lambda *_: dict(separated=False, speech=[(0, 1)], lines=[(0, 1, "原声")]))
     result = script.analyze(tmp_path, [0, 1000], True, lambda _: None)
     assert not result["ocr"] and result["lines"][0]["text"] == "原声"
+
+
+def test_recheck_stretched_speech_on_source_clock(tmp_path, monkeypatch):
+    raw = dict(separated=True, speech=[(1, 12)], lines=[(1, 2, "开头"), (2, 12, "我们看一下")])
+    calls = []
+    monkeypatch.setattr(script, "_ffmpeg", lambda track, *args: calls.append(track.name))
+    monkeypatch.setattr(script.clip_voice, "_transcript", lambda _: [(0, 2, "我们看一下"), (2, 10.2, "另一边的遮瑕效果")])
+    result = script._recover_stretched(tmp_path, raw)
+    assert calls == ["vocals.m4a"]
+    assert result["lines"] == [(1, 2, "开头"), (2, 4, "我们看一下"), (4, 12, "另一边的遮瑕效果")]
+    monkeypatch.setattr(script.clip_voice, "_transcript", lambda _: [(0, 4, "背景音乐"), (4, 10, "重复其他人的话")])
+    assert script._recover_stretched(tmp_path, raw) == raw
+    raw["speech"] = [(1, 2)]
+    assert script._recover_stretched(tmp_path, raw) == raw
+    assert len(calls) == 2

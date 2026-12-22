@@ -11,7 +11,7 @@ import { clipApi, type ClipDetail } from "@/lib/clipLab";
 import { ExportAction } from "@/components/clip-lab/ExportAction";
 import { ReviewDeck } from "@/components/clip-lab/ReviewDeck";
 import { ReviewTimeline } from "@/components/clip-lab/ReviewTimeline";
-import { useRecommendations } from "@/components/clip-lab/RecommendationList";
+import { GroupLabels, useRecommendations } from "@/components/clip-lab/RecommendationList";
 import { SourceFrames } from "@/components/clip-lab/SourceFrame";
 import { ThumbnailSheets } from "@/components/clip-lab/ShotThumbnail";
 import { sameCuts, segmentList } from "@/components/clip-lab/reviewClock";
@@ -214,6 +214,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
             {problem ? "未保存" : saving ? "保存中" : dirty ? "保存草稿" : confirmed ? "已确认" : "草稿已保存"}
           </button>
         </div>
+        {cut == null && <GroupLabels state={recommendations} preview={preview} source={source} />}
         <button type="button" className="clip-button theme-btn-primary" onClick={() => void save(true)}
           disabled={confirmed || committing || conflict} title="保存并确认当前切点">
           {confirmed ? <CheckCircle2 size={16} /> : <Save size={16} />}{confirmed ? "标注已确认" : "保存标注"}

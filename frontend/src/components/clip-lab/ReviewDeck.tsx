@@ -6,8 +6,8 @@ import { frameTime, timecode, type Segment } from "./reviewClock";
 import { SourceFrame } from "./SourceFrame";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
-import { foldTitle, groupName, shotRange, RecommendationList, type GroupState } from "./RecommendationList";
-import { ScriptPanel } from "./ScriptPanel";
+import { foldTitle, groupName, shotRange, type GroupState } from "./RecommendationList";
+import { ShotScript, useShotScript } from "./ScriptPanel";
 import { useSoundtrack, type Soundtrack } from "./useSoundtrack";
 
 interface DeckProps {
@@ -103,10 +103,11 @@ function Monitor({ preview, source, cut, audio }: Pick<DeckProps, "preview" | "s
 
 function ShotList({ source, preview, onInspect, segments, recommendations: state, sound }: DeckProps & { sound: Soundtrack }) {
   const list = useRef<HTMLDivElement>(null);
-  const opened = state.panel === "groups" && state.visible;
-  const script = state.panel === "script" && source.script_enabled;
+  const script = useShotScript({ source, preview, state, segments, sound });
+  const at = Math.round(frameTime(source, preview.frame));
   const active = state.rows.findIndex((s) => s.end > preview.frame && !(s.header && s.group?.expanded));
   const activeRow = state.rows[active];
+  const currentLine = script.byRow[active]?.find((l) => at >= l.start && at < l.end)?.index;
   const numberWidth = Math.max(String(state.rows.at(-1)?.shot ?? 0).length, 2,
     ...state.folds.map((g) => shotRange(g).length + 0.5)) + "ch";
   useLayoutEffect(() => {
@@ -114,8 +115,12 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
     const row = el?.querySelector<HTMLElement>('[data-active="true"]');
     if (!el || !row) return;
     const reveal = () => {
-      if (row.offsetTop < el.scrollTop || row.offsetTop + row.clientHeight > el.scrollTop + el.clientHeight) {
-        el.scrollTop = row.offsetTop - (el.clientHeight - row.clientHeight) / 2;
+      const target = row.querySelector<HTMLElement>('.clip-line[aria-current=true], [data-full=true] .clip-phrase[aria-current=true]');
+      const focus = target && row.clientHeight > el.clientHeight ? target : row;
+      const top = focus.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const height = Math.min(focus.offsetHeight, el.clientHeight);
+      if (top < -1 || top + height > el.clientHeight + 1) {
+        el.scrollTop += top - (el.clientHeight - height) / 2;
       }
     };
     reveal();
@@ -123,24 +128,17 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
     observer.observe(el);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [active, activeRow?.start, activeRow?.header, opened, script]);
+  }, [activeRow?.start, activeRow?.header, activeRow?.group?.key, currentLine, script.detail, script.ready]);
 
   return (
     <GlassCard className="clip-shots overflow-hidden">
-      <div className="clip-bar justify-between">
-        <div className="clip-deck-tabs">
-          <button type="button" aria-pressed={!opened && !script} onClick={() => state.setPanel("shots")}>镜头列表 <span>{state.track.length}</span></button>
-          {state.visible && <button type="button" aria-pressed={opened} onClick={() => state.setPanel("groups")}>
-            推荐段 {state.running ? <LoaderCircle size={13} className="animate-spin" /> : <span>{state.visibleGroups.length}</span>}
-          </button>}
-          {source.script_enabled && <button type="button" aria-pressed={script} onClick={() => state.setPanel("script")}>口播稿</button>}
-        </div>
-        <span className="clip-format text-xs text-[var(--text-muted)]">
-          {source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps
-        </span>
+      <div className="clip-bar clip-shots-bar">
+        <h2>镜头列表 <span>{state.track.length}</span></h2>
+        {source.script_enabled && <span className="clip-script-heading">口播稿</span>}
+        <span className="clip-format">{source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps</span>
+        {script.controls}
       </div>
-      {script ? <ScriptPanel source={source} preview={preview} state={state} segments={segments} sound={sound} /> :
-      opened ? <RecommendationList state={state} preview={preview} source={source} /> :
+      {script.tools}
       <div ref={list} className="clip-shot-scroll">
         {state.rows.map(({ start, end, length, excluded, group, header, shot }, i) => {
           const current = i === active;
@@ -150,43 +148,49 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
           const title = header && group ? foldTitle(group) : "镜头 " + shot;
           const recommendation = header && group?.kind === "kol";
           const action = header ? (group?.expanded ? "收起" : "展开") : "定位";
+          const select = () => header && group ? state.toggle(group.key) : preview.seek(start);
           const playing = preview.playing && preview.frame >= start && preview.frame < end;
           const playLabel = (playing ? "暂停" : "播放") + title;
           return (
             <div className={"clip-shot" + (header ? " clip-group-row" : group ? " clip-child-shot" : "")}
               key={header ? group?.key : start} data-active={current} style={group?.tint}>
-              <button type="button" className="clip-shot-info" onClick={() => header && group ? state.toggle(group.key) : preview.seek(start)}
+              <button type="button" className="clip-shot-info" onClick={select}
                 aria-expanded={header ? group?.expanded : undefined} aria-label={action + title} aria-current={current}>
                 <span className="clip-shot-no" style={{ width: numberWidth }}>{number}</span>
                 <span className="clip-shot-thumb">
                   <ShotThumbnail frame={header ? start : start + Math.floor((length - 1) / 2)}
                     start={start} end={header ? start + 1 : end} />
                 </span>
-                <span className="clip-shot-meta">
-                  <span className="flex items-center gap-1 tabular-nums">
-                    {timecode(startMs)} – {timecode(endMs)}
-                    {header && <ChevronRight size={15} className="clip-group-chevron" />}
-                  </span>
-                  {(recommendation || excluded) && <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              </button>
+              <div className="clip-shot-body">
+                <div className="clip-shot-head">
+                  <button type="button" className="clip-shot-meta" onClick={select}
+                    aria-expanded={header ? group?.expanded : undefined}>
+                    <span className="tabular-nums">{timecode(startMs)} – {timecode(endMs)}</span>
                     {recommendation && <span className="clip-badge clip-group-tag">{groupName}</span>}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
-                  </span>}
-                </span>
-              </button>
-              <button type="button" className="clip-icon clip-shot-play" disabled={!preview.ready}
-                title={playLabel} aria-label={playLabel}
-                onClick={() => playing ? preview.pause() : preview.play(startMs, endMs)}>
-                {playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
-              </button>
-              <button type="button" className="clip-icon" disabled={start === 0}
-                title={start === 0 ? "首镜没有前置切点" : "检查该镜头的入点"}
-                aria-label={(recommendation ? "检查推荐段入点 " : "检查切点 ") + start} onClick={() => onInspect(start)}>
-                <Scissors size={16} />
-              </button>
+                    {header && <ChevronRight size={15} className="clip-group-chevron" />}
+                  </button>
+                  <button type="button" className="clip-icon clip-shot-play" disabled={!preview.ready || sound.loading}
+                    title={playLabel} aria-label={playLabel}
+                    onClick={() => playing ? preview.pause() : preview.play(startMs, endMs)}>
+                    {playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
+                  </button>
+                  <button type="button" className="clip-icon" disabled={start === 0}
+                    title={start === 0 ? "首镜没有前置切点" : "检查该镜头的入点"}
+                    aria-label={"检查切点 " + start} onClick={() => onInspect(start)}>
+                    <Scissors size={15} />
+                  </button>
+                </div>
+                {script.ready && !(header && group?.expanded) && <ShotScript
+                  lines={script.byRow[i]} source={source} preview={preview} at={current ? at : undefined}
+                  lastFrame={end - 1} detail={script.detail} edit={script.edit} loading={sound.loading} />}
+              </div>
             </div>
           );
         })}
-      </div>}
+      </div>
+      {script.modal}
     </GlassCard>
   );
 }
@@ -252,7 +256,7 @@ function CompareFrames({ cut, segments, preview, onInspect, moveCut, deleteCut, 
 }
 
 export function ReviewDeck(props: DeckProps) {
-  const sound = useSoundtrack(props.preview, props.source.id, props.recommendations.panel === "script" && props.cut == null);
+  const sound = useSoundtrack(props.preview, props.source.id, props.source.script_enabled && props.cut == null);
   return <>
     <div className={props.cut == null ? "clip-deck" : props.preview.playing ? "clip-loop" : "hidden"}>
       <Monitor preview={props.preview} source={props.source} cut={props.cut} audio={sound.audio} />

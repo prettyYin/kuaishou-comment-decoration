@@ -36,6 +36,7 @@
 .clip-badge { font-size: 11px; line-height: 1.5; border-width: 1px; border-radius: 100px; padding: 2px 8px; font-variant-numeric: tabular-nums }
 .clip-alert { justify-content: space-between; border-radius: 12px; border-width: 1px; font-size: 13px; padding: 6px 16px }
 .clip-deck, .clip-pair { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; min-width: 0 }
+.clip-deck { grid-template-columns: minmax(0, .83fr) minmax(0, 1.17fr) }
 .clip-deck > *, .clip-monitor, .clip-pair > * { height: var(--clip-height); min-width: 0 }
 .clip-monitor, .clip-pair-item { display: flex; flex-direction: column; overflow: hidden }
 .clip-screen { display: block; width: 100%; position: relative; flex: 1; min-height: 0; background-color: var(--clip-monitor-bg) }
@@ -65,17 +66,17 @@
 .clip-volume { width: 72px }
 .clip-monitor:fullscreen { border: none; border-radius: 0; background: var(--bg-primary) }
 .clip-shots { display: flex; flex-direction: column }
-.clip-deck-tabs { display: flex; gap: 17px }
-.clip-deck-tabs button { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; font-weight: 600; color: var(--text-muted) }
-.clip-deck-tabs button[aria-pressed="true"] { color: var(--text-main); position: relative }
-.clip-deck-tabs button[aria-pressed="true"]::after { content: ""; position: absolute; inset: auto 0 -12px; height: 2px; background: var(--accent-1) }
-.clip-deck-tabs span { font-size: 12px; font-weight: 500 }
+.clip-shots-bar { flex-wrap: wrap; gap: 10px; padding-block: 8px }
+.clip-shots-bar h2 { display: flex; align-items: baseline; gap: 5px }
+.clip-shots-bar h2 span, .clip-format { font-size: 12px; color: var(--text-muted); font-weight: 400 }
+.clip-script-heading { font-size: 14px; font-weight: 600; padding-left: 10px; border-left: var(--clip-border) }
+.clip-format { margin-left: auto }
 .clip-group { display: grid; gap: 9px; padding: 13px 17px; font-size: 13px; border-bottom: var(--clip-border) }
 .clip-group[data-active="true"] { background-color: color-mix(in srgb, var(--group-tint) 10%, transparent); box-shadow: inset 3px 0 var(--group-tint) }
 .clip-group-poster { width: 44px; height: 54px; overflow: hidden; border-radius: 7px; flex-shrink: 0 }
 .clip-group .clip-button { min-height: 29px; font-size: 12px; padding-inline: 9px }
 .clip-group-message, .clip-group summary { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-secondary) }
-.clip-group-message { padding: 15px 17px 0 }
+.clip-group-message { padding: 8px 17px }
 .clip-group summary { cursor: pointer; width: fit-content }
 .clip-group summary:hover { color: var(--accent-1) }
 .clip-group details[open] summary svg:last-child { transform: rotate(180deg) }
@@ -85,22 +86,24 @@
 .clip-bar { padding: 10px 17px; min-height: 45px; border-bottom: var(--clip-border) }
 .clip-shot-scroll { overflow-y: auto; flex: 1; position: relative; min-height: 0 }
 .clip-script-tools {
-  display: flex; align-items: center; gap: 7px; padding: 9px 14px; border-bottom: var(--clip-border);
+  display: flex; align-items: center; gap: 14px;
   font-size: 12px; color: var(--text-secondary); flex-wrap: wrap;
 }
+.clip-script-tools .clip-link[aria-pressed=true] { color: var(--accent-1) }
+.clip-script-export { padding: 7px 15px; border-bottom: var(--clip-border) }
 .clip-script-tools select {
   height: 29px; min-width: 0; cursor: pointer; padding: 0 6px; background: var(--bg-secondary);
   color: var(--text-main); border-radius: 7px; border: var(--clip-border);
 }
-.clip-line { display: flex; align-items: center; padding-right: 12px; border-bottom: var(--clip-border) }
+.clip-line { display: flex; align-items: center; gap: 3px; border-radius: 6px }
 .clip-line:hover { background-color: var(--surface) }
-.clip-line[aria-current="true"] { background: var(--clip-selected); box-shadow: inset 3px 0 var(--accent-1) }
-.clip-line-text { display: flex; align-items: baseline; flex: 1; min-width: 0; gap: 16px; text-align: left; padding: 13px 12px 13px 18px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere }
+.clip-line[aria-current="true"] { background: var(--clip-selected) }
+.clip-line-text { display: flex; align-items: baseline; flex: 1; min-width: 0; gap: 12px; text-align: left; padding: 7px 6px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere }
 .clip-line-text time { flex-shrink: 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-muted) }
 .clip-line[aria-current="true"] time { color: var(--accent-1); font-weight: 600 }
 .clip-edit-line { width: 100%; min-height: 100px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-secondary); font-size: 15px; resize: vertical }
 .clip-edit-line:focus { outline: 1px solid var(--accent-1) }
-.clip-shot { display: flex; align-items: center; padding: 0 13px 0 0; gap: 10px; border-bottom: var(--clip-border) }
+.clip-shot { display: flex; align-items: flex-start; padding: 10px 14px; gap: 14px; border-bottom: var(--clip-border) }
 .clip-shot:last-child { border-bottom: none }
 .clip-shot:hover { background-color: var(--surface) }
 .clip-shot[data-active="true"] { background: var(--clip-selected); box-shadow: inset 4px 0 var(--accent-1) }
@@ -113,13 +116,27 @@
 .clip-group-row { background: color-mix(in srgb, var(--group-tint) 5%, transparent); box-shadow: inset 3px 0 var(--group-tint) }
 .clip-group-row:hover { background: color-mix(in srgb, var(--group-tint) 12%, transparent) }
 .clip-group-chevron { transition: transform .15s; color: var(--text-secondary) }
-.clip-shot-info[aria-expanded=true] .clip-group-chevron { transform: rotate(90deg) }
+.clip-shot-meta[aria-expanded=true] .clip-group-chevron { transform: rotate(90deg) }
 .clip-child-shot { box-shadow: inset 3px 0 color-mix(in srgb, var(--group-tint) 45%, transparent) }
 :is(.clip-group-row, .clip-child-shot)[data-active=true] { background: color-mix(in srgb, var(--group-tint) 17%, transparent); box-shadow: inset 4px 0 var(--group-tint) }
-.clip-shot-info { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 12px 0 12px 16px; text-align: left }
-.clip-shot-no { flex-shrink: 0; text-align: center; white-space: nowrap; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums }
-.clip-shot-thumb { flex-shrink: 0; width: 23%; min-width: 58px; max-width: 102px; aspect-ratio: 1.63; border-radius: 8px; overflow: hidden }
-.clip-shot-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 13px; font-weight: 500 }
+.clip-shot-info { display: flex; align-items: center; gap: 12px; position: sticky; top: 10px; flex-shrink: 0 }
+.clip-shot-no { text-align: center; white-space: nowrap; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums }
+.clip-shot-thumb { width: clamp(85px, 8cqw, 110px); aspect-ratio: 1.55; border-radius: 8px; overflow: hidden }
+.clip-shot-body { flex: 1; min-width: 0; align-self: center }
+.clip-shot-head, .clip-shot-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.clip-shot-meta { flex: 1; font-size: 12px; color: var(--text-secondary); font-weight: 500; min-width: 0; min-height: 28px; gap: 3px 7px }
+.clip-shot-meta:hover, .clip-shot-info:hover .clip-shot-no { color: var(--accent-1) }
+.clip-shot-head .clip-icon { width: 26px; height: 26px }
+.clip-transcript { position: relative; font-size: 14px; line-height: 1.6; margin-top: 2px; overflow-wrap: anywhere }
+.clip-transcript[data-full=false] { overflow: hidden; max-height: 4.8em }
+.clip-phrase { cursor: pointer; border-radius: 3px; transition: background-color .12s }
+.clip-phrase:hover, .clip-phrase:focus-visible { text-decoration: underline; text-underline-offset: 3px }
+.clip-phrase[aria-current=true] { background-color: color-mix(in srgb, var(--group-tint, var(--accent-1)) 26%, transparent); font-weight: 600 }
+.clip-shot-body small { font-size: 11px; color: var(--text-secondary); border: var(--clip-border); margin-right: 6px; border-radius: 4px; padding: 1px 4px; white-space: nowrap }
+.clip-no-speech, .clip-more-text { font-size: 12px; color: var(--text-muted) }
+.clip-more-text { display: flex; align-items: center; gap: 3px; margin-top: 4px }
+.clip-more-text:hover { color: var(--accent-1) }
+.clip-more-text[aria-expanded=true] svg { transform: rotate(180deg) }
 .clip-shot-play { background: var(--surface); border: var(--clip-border); border-radius: 50% }
 .clip-pair { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 .clip-pair-item .clip-frame { flex: 1 }
@@ -173,11 +190,13 @@
 }
 @container (width < 1060px) {
   .clip-format { display: none }
+  .clip-script-tools:not(.clip-script-export) { margin-left: auto }
 }
 @container (width < 980px) {
-  .clip-shot-info { gap: 8px; padding-left: 11px }
-  .clip-shot { gap: 6px; padding-right: 8px }
-  .clip-shot-meta { font-size: 12px }
+  .clip-shot-info { gap: 8px }
+  .clip-shot { gap: 10px; padding: 9px 10px }
+  .clip-shot-head { gap: 5px }
+  .clip-transcript { font-size: 13px }
   .clip-volume { display: none }
   .clip-bar { gap: 6px; padding-inline: 12px }
 }
@@ -193,11 +212,12 @@
   .clip-neighbors .clip-frame { aspect-ratio: 9/16; border-radius: 4px }
 }
 @container (width < 500px) {
-  .clip-script-tools { padding: 7px 8px; gap: 3px }
+  .clip-script-tools { gap: 7px }
+  .clip-script-export { padding: 5px 8px }
   .clip-script-tools select { padding: 0 3px }
-  .clip-script-tools .clip-icon { width: 25px }
-  .clip-deck-tabs { gap: 12px }
-  .clip-line-text { padding: 9px 10px; font-size: 13px; gap: 9px }
+  .clip-script-heading, .clip-export-label { display: none }
+  .clip-script-tools .clip-link { gap: 3px }
+  .clip-line-text { padding: 6px 2px; font-size: 13px; gap: 4px }
   .clip-file-line { flex-wrap: wrap; gap: 8px }
   .clip-file { flex-basis: 100%; font-size: 12px; padding-left: 10px }
   .clip-file-line > .clip-button { min-height: 36px; font-size: 13px }
@@ -206,11 +226,14 @@
   .clip-bar { flex-wrap: wrap; padding: 8px 10px }
   .clip-pair { gap: 8px }
   .clip-product { max-width: 130px; padding-inline: 7px }
-  .clip-shot-thumb { width: 18%; min-width: 36px }
+  .clip-shot-thumb { width: 61px; aspect-ratio: 1.1 }
   .clip-shot-no { font-size: 11px }
-  .clip-shot-info { gap: 6px; padding-left: 6px }
+  .clip-shot { gap: 8px; padding: 8px }
+  .clip-shot-info { flex-direction: column-reverse; gap: 4px }
   .clip-shot-meta .clip-group-tag { padding-inline: 4px }
-  .clip-shot-meta > :last-child { font-size: 11px; gap: 4px }
+  .clip-shot-meta { font-size: 11px; gap: 3px }
+  .clip-shot-meta span:first-child { white-space: nowrap }
+  .clip-shot-head .clip-icon, .clip-line .clip-icon { width: 22px; height: 24px }
   .clip-neighbors { overflow-x: auto }
   .clip-neighbors button { min-width: 27px }
 }

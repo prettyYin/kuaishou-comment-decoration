@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { AudioLines, ChevronDown, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
+import { AudioLines, ChevronDown, Layers, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
+import { Modal } from "@/components/Modal";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
@@ -60,7 +61,6 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [generation, setGeneration] = useState(0);
-  const [panel, setPanel] = useState<"shots" | "groups" | "script">("shots");
   const [expanded, setExpanded] = useState<string[]>([]);
   const toggle = (key: string) => setExpanded((old) =>
     old.includes(key) ? old.filter((v) => v !== key) : [...old, key]);
@@ -76,7 +76,7 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
         setError(result.version !== version ? "切点版本已更新，请刷新页面" : "");
         if (["queued", "processing"].includes(result.status)) timer = window.setTimeout(refresh, 1800);
       } catch (e) {
-        if (!signal.aborted) setError((e as Error).message || "推荐段读取失败");
+        if (!signal.aborted) setError((e as Error).message || "分组读取失败");
       }
     }
     void refresh();
@@ -124,8 +124,8 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
     return { groups, visibleGroups, actions, ...displayRows(segments, visibleGroups, actions) };
   }, [segments, data, expanded, version, cuts]);
   return {
-    data, groups, visibleGroups, actions, rows, folds, track, toggle, running, error, panel, setPanel, pending, blocked,
-    visible: data?.status !== "disabled",
+    data, groups, visibleGroups, actions, rows, folds, track, toggle, running, error, pending, blocked,
+    canLabel: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE) && data.status !== "disabled",
     editable: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE) && !blocked && !pending && !running,
     refresh: () => setGeneration((v) => v + 1),
     regroup: () => submit(() => clipApi.regroup(id, version)),
@@ -154,16 +154,22 @@ function LabelForm({ group, state }: { group: Recommendation; state: GroupState 
   </form>;
 }
 
-export function RecommendationList({ state, preview, source }: {
+export function GroupLabels({ state, preview, source }: {
   state: GroupState; preview: Preview; source: ClipDetail;
 }) {
+  const [open, setOpen] = useState(false);
+  if (!state.canLabel) return null;
   const { data, error, groups, running, blocked } = state;
-  const message = blocked ? "切点保存后更新分组" : error || (!data ? "正在读取推荐段" :
+  const message = blocked ? "切点保存后更新分组" : error || (!data ? "正在读取分组" :
     data.status === "queued" ? "已加入本地分析队列" :
     running ? "本地声纹与口播分析中 · " + data.progress + "%" :
     data.stale ? "切点已改动，仅展示边界仍匹配的段落" :
-    data.status === "missing" ? "尚未分析推荐段" : data.message);
-  return <div className="clip-shot-scroll clip-groups">
+    data.status === "missing" ? "尚未分析分组" : data.message);
+  return <>
+    <button className="clip-icon" title="开发者分组标注" aria-label="开发者分组标注" type="button"
+      onClick={() => { preview.pause(); setOpen(true); }}><Layers size={16} /></button>
+    <Modal open={open} title="开发者分组标注" onClose={() => { preview.pause(); setOpen(false); }}>
+    <div className="clip-review clip-groups">
     {message && <div role="status" className="clip-group-message">
       {running && <LoaderCircle size={15} className="animate-spin" />}{message}
       {error && <button type="button" className="clip-link" onClick={state.refresh}>重新读取</button>}
@@ -176,7 +182,7 @@ export function RecommendationList({ state, preview, source }: {
       const listen = (at: number) => preview.play(Math.max(0, at - 2000), Math.min(source.duration_ms, at + 2000));
       return <article key={g.start_frame} className="clip-group" data-active={active} style={g.tint}>
         <div className="flex items-center gap-3">
-          <button type="button" className="clip-group-poster" onClick={() => preview.seek(g.start_frame)}
+          <button type="button" className="clip-group-poster" onClick={() => { preview.seek(g.start_frame); setOpen(false); }}
             aria-label={"定位" + shotRange(g)}>
             <ShotThumbnail frame={g.start_frame} start={g.start_frame} end={g.start_frame + 1} />
           </button>
@@ -200,7 +206,7 @@ export function RecommendationList({ state, preview, source }: {
           <button className="clip-link" type="button" disabled={!preview.ready} onClick={() => listen(end)}>听终点前后</button>
           {g.category !== "exclude" && <button type="button" className="clip-link" onClick={() => {
             if (!g.expanded) state.toggle(g.key);
-            state.setPanel("shots");
+            setOpen(false);
           }}>查看子片段</button>}
         </div>
         <details>
@@ -223,8 +229,10 @@ export function RecommendationList({ state, preview, source }: {
     })}
     {state.editable && !error && <div className="px-4 py-2">
       <button type="button" className="clip-link" onClick={state.regroup}>
-        <RefreshCw size={13} />{data?.status === "missing" ? "分析推荐段" : "按当前切点重新分析"}
+        <RefreshCw size={13} />{data?.status === "missing" ? "分析分组" : "按当前切点重新分析"}
       </button>
     </div>}
-  </div>;
+    </div>
+    </Modal>
+  </>;
 }

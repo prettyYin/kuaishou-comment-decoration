@@ -112,6 +112,34 @@ def audio(work: Path, progress) -> dict:
         return data
 
 
+def _recover_stretched(work: Path, raw: dict) -> dict:
+    """Retry sparse, unusually long speech cues in isolation before matching captions."""
+    lines = []
+    for start, end, text in raw["lines"]:
+        duration = end - start
+        if duration >= 8 and len(text) < duration * 2.5:
+            voiced = sum(max(0, min(end, b) - max(start, a)) for a, b in raw["speech"])
+            if voiced >= duration * .6:
+                track = work / ENGINE / "vocals.m4a" if raw["separated"] else work / "preview.mp4"
+                try:
+                    with TemporaryDirectory(dir=work) as tmp:
+                        path = Path(tmp) / "excerpt.wav"
+                        _ffmpeg(track, "-ss", str(start), "-t", str(duration), "-ar", str(clip_voice.RATE),
+                                "-ac", "1", "-c:a", "pcm_s16le", str(path))
+                        retry = clip_voice._transcript(path)
+                    # Keep the original if the excerpt does not corroborate its opening.
+                    words = "".join(line for _, _, line in retry)
+                    if (len(retry) > 1 and len(words) > 1.5 * len(text)
+                            and _ratio(lazy_pinyin(text), lazy_pinyin(words[:len(text)])) >= .65
+                            and retry[-1][1] >= duration * .85):
+                        lines.extend((start + a, min(end, start + b), line) for a, b, line in retry if a < duration)
+                        continue
+                except (OSError, ValueError, ClipEngineError):
+                    LOG.warning("长句复核失败，保留首次转写", exc_info=True)
+        lines.append((start, end, text))
+    return {**raw, "lines": lines}
+
+
 def screen(work: Path) -> list[dict] | None:
     folder = work / ENGINE
     folder.mkdir(exist_ok=True)
@@ -282,7 +310,7 @@ def _dictionary(path: Path | None) -> dict[str, str]:
 
 
 def analyze(work: Path, times: list[float], has_audio: bool, progress, terms: Path | None = None):
-    raw = audio(work, progress) if has_audio else dict(separated=False, speech=[], lines=[])
+    raw = _recover_stretched(work, audio(work, progress)) if has_audio else dict(separated=False, speech=[], lines=[])
     progress(60)
     try:
         detections = screen(work)
