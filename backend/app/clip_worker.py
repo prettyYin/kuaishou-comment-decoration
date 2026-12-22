@@ -1,0 +1,224 @@
+"""Single-consumer video queue. Run from backend with python -m app.clip_worker."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import zipfile
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import database
+from app.models import ClipJob, ClipRevision, ClipSource, utcnow_naive
+from app.services.clip_lab_storage import media_path, purge_abandoned_uploads, read_times
+
+logger = logging.getLogger(__name__)
+LEASE = timedelta(seconds=45)
+
+
+def _claim() -> tuple[int, int] | None:
+    """Claim in a short conditional update. A restarted worker can reclaim an expired lease."""
+    now = utcnow_naive()
+    available = or_(
+        ClipJob.status == "queued",
+        (ClipJob.status == "processing") & (ClipJob.lease_until < now),
+    )
+    with database.SessionLocal() as db:
+        row = db.execute(
+            select(ClipJob.id, ClipJob.attempt).where(available).order_by(ClipJob.id).limit(1)
+        ).first()
+        if row is None:
+            return None
+        job_id, attempt = row
+        result = db.execute(
+            update(ClipJob)
+            .where(ClipJob.id == job_id, available, ClipJob.attempt == attempt)
+            .values(status="processing", attempt=attempt + 1, lease_until=now + LEASE,
+                    progress=10, error=None)
+        )
+        db.commit()
+        return (job_id, attempt + 1) if result.rowcount else None
+
+
+def _owned(job_id: int, attempt: int):
+    return update(ClipJob).where(
+        ClipJob.id == job_id, ClipJob.status == "processing", ClipJob.attempt == attempt
+    )
+
+
+def _heartbeat(job_id: int, attempt: int, progress: int | None = None) -> None:
+    """Publish completed stages in a short transaction, separate from the decoder."""
+    stmt = _owned(job_id, attempt).values(lease_until=utcnow_naive() + LEASE)
+    if progress is not None:
+        stmt = stmt.values(progress=progress)
+    try:
+        with database.SessionLocal() as db:
+            db.execute(stmt)
+            db.commit()
+    except SQLAlchemyError:
+        # A temporary write lock need not derail encoding. Publication still checks ownership.
+        logger.warning("视频任务 %s 更新进度失败", job_id, exc_info=True)
+
+
+def _package(
+    source: ClipSource, revision: ClipRevision, job_id: int, progress: Callable[[int], None],
+) -> dict:
+    from app.services.clip_engine import export_clips
+
+    if not source.work_key or not source.stream_info:
+        raise ValueError("该成片尚未完成分析")
+    times = read_times(source.work_key) + [source.stream_info["duration_ms"]]
+    bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
+    spans = list(zip(bounds, bounds[1:]))
+    count = sum(end - start > 3 for start, end in spans)
+    if count == 0:
+        raise ValueError("全部片段均不超过 3 帧，暂无可导出的镜头")
+
+    key = f"Exports/{job_id}/{uuid4().hex}.zip"
+    dest = media_path(key)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=dest.parent) as directory:
+        tmp = Path(directory)
+        files = export_clips(
+            media_path(source.storage_key), media_path(source.work_key), revision.cuts, tmp,
+            progress=progress,
+        )
+        if len(files) != count:
+            raise ValueError("导出数量与保存的镜头区间不符")
+        parts = iter(files)
+        segments = []
+        archive = tmp / "clips.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as result:
+            for ordinal, (start, end) in enumerate(spans, 1):
+                keep = end - start > 3
+                name = f"clip_{ordinal:08d}.mp4" if keep else None
+                if keep:
+                    result.write(next(parts), name)
+                segments.append({
+                    "index": ordinal,
+                    "start_frame": start, "end_frame": end,
+                    "start_ms": times[start], "end_ms": times[end],
+                    "file": name, "excluded": not keep,
+                    "reason": None if keep else "short_fragment_1_to_3_frames",
+                })
+            manifest = {
+                "original_name": source.original_name, "source_id": source.id,
+                "version": revision.version, "revision_kind": revision.kind,
+                "range_convention": "[start_frame, end_frame)", "frame_origin": 0,
+                "has_audio": source.stream_info["has_audio"], "cuts": revision.cuts,
+                "segments": segments,
+            }
+            result.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        archive.replace(dest)
+    return {"archive": key, "count": count}
+
+
+def _execute(job_id: int, attempt: int) -> dict:
+    def progress(value: int) -> None:
+        _heartbeat(job_id, attempt, value)
+
+    with database.SessionLocal() as db:
+        job = db.get(ClipJob, job_id)
+        source = db.get(ClipSource, job.source_id)
+        if source is None:
+            raise ValueError("找不到该成片")
+        revision = db.get(ClipRevision, job.revision_id) if job.revision_id else None
+        db.expunge_all()
+
+    if job.kind == "export":
+        if revision is None or revision.source_id != source.id:
+            raise ValueError("找不到要导出的切点版本")
+        return _package(source, revision, job_id, progress)
+
+    from app.services.clip_engine import analyze
+
+    work_key = f"FrameIndexes/{source.id}/{uuid4().hex}"
+    work = media_path(work_key)
+    work.mkdir(parents=True)
+    info = analyze(media_path(source.storage_key), work, progress=progress)
+    if len(read_times(work_key)) != info["frame_count"]:
+        raise ValueError("原片帧索引不完整")
+    if not all((work / name).is_file() for name in ("cover.jpg", "preview.mp4")):
+        raise ValueError("原片预览文件生成失败")
+    return {"work_key": work_key, "info": info}
+
+
+def _publish(job_id: int, attempt: int, result: dict) -> None:
+    with database.SessionLocal() as db:
+        published = db.execute(
+            _owned(job_id, attempt).values(status="ready", progress=100, lease_until=None)
+        )
+        if not published.rowcount:
+            return
+        job = db.get(ClipJob, job_id)
+        if job.kind == "analyze":
+            source = db.get(ClipSource, job.source_id)
+            info = result["info"]
+            source.work_key = result["work_key"]
+            source.stream_info = {k: v for k, v in info.items() if k != "cuts"}
+            source.version = 1
+            db.add(ClipRevision(source_id=source.id, version=1, kind="original",
+                                cuts=info["cuts"], created_by=job.created_by))
+        else:
+            job.result = result
+        db.commit()
+
+
+def process_one() -> bool:
+    claim = _claim()
+    if claim is None:
+        return False
+    job_id, attempt = claim
+    try:
+        # The foreground loop only refreshes the lease. Exactly one job is processed at a time.
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            future = thread.submit(_execute, job_id, attempt)
+            while not wait([future], timeout=10).done:
+                _heartbeat(job_id, attempt)
+            _publish(job_id, attempt, future.result())
+    except Exception as exc:
+        logger.exception("视频任务 %s 处理失败", job_id)
+        if isinstance(exc, FileNotFoundError):
+            message = "找不到原始媒体或处理程序，请检查媒体目录和 FFmpeg 配置"
+        elif isinstance(exc, OSError):
+            message = "媒体文件读写失败，请检查权限和可用空间"
+        elif isinstance(exc, (RuntimeError, ValueError)):
+            message = str(exc)[:480]
+        else:
+            message = "视频处理失败，请检查处理进程日志后重试"
+        with database.SessionLocal() as db:
+            db.execute(_owned(job_id, attempt).values(status="failed", error=message, lease_until=None))
+            db.commit()
+    return True
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    cleanup_at = 0.0
+    logger.info("启动本机视频处理进程")
+    while True:
+        try:
+            if time.monotonic() >= cleanup_at:
+                with database.SessionLocal() as db:
+                    purge_abandoned_uploads(db)
+                cleanup_at = time.monotonic() + 3600
+            if not process_one():
+                time.sleep(0.6)
+        except SQLAlchemyError:
+            logger.exception("无法读取视频任务队列")
+            time.sleep(3)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

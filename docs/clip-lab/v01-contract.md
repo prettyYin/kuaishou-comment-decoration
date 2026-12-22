@@ -10,6 +10,7 @@
 - PUT /uploads/{id}/parts/{n} multipart 的字段 file，返回 `{ok:true}`。GET /uploads/{id} 返回与初始化一致的进度。
 - POST /uploads/{id}/complete 返回 `{source_id:number, duplicate:boolean}`，新片自动排队。失败显示 detail。
 - GET /sources 支持 page、page_size、brand_id、spu_id、search、status、batch_id、created_by、date_from、date_to，返回 `{items:ClipSource[],total:number}`。日期为 YYYY-MM-DD。GET /sources/{id} 返回 ClipDetail。POST /sources/{id}/retry 失败时重试。
+- GET /filters 仅在有权查看的成片范围内返回首次导入人 creators 与最近 100 个批次 batches。重复项可以在新的批次里找到，成片本身仍显示首次导入人及时间。
 - GET /sources/{id}/cover、/preview、/frames/{n} 分别为 JPEG、MP4、JPEG。V0.1 由带 Bearer 的客户端二进制请求获取 Blob URL。使用代理视频，释放旧 URL。不给 URL 加 JWT。
 - PATCH /sources/{id}/cuts JSON `{cuts:number[],version:number,confirm:boolean}`，返回 ClipDetail。乐观锁过期 409。草稿与确认均保存，重开默认最后草稿，保留 confirmed_cuts 和 original_cuts。confirmed_cuts 为 null 表示尚未确认，空数组表示确认无切点。
 - POST /sources/{id}/exports JSON `{version:number}`，返回 ClipExport，按指定当前版本（可含已保存草稿）生成试导出。GET /exports/{id} 返回 ClipExport，GET /exports/{id}/download 下载 zip（剪辑后的独立 mp4 和映射清单）。

@@ -117,6 +117,8 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'app.db').as_posix()}"
     UPLOAD_DIR: str = str(BACKEND_DIR / "uploads")
+    CLIP_MEDIA_ROOT: str = str(BACKEND_DIR / "data" / "clip-media")
+    CLIP_LAB_DEV: bool = False
 
     FERNET_KEY: str = ""
     JWT_SECRET_KEY: str = ""
@@ -136,6 +138,8 @@ class Settings(BaseSettings):
     SANDBASE_PROXY_URL: str = ""
 
     def model_post_init(self, __context: object) -> None:
+        if self.APP_ENV != "development":
+            self.CLIP_LAB_DEV = False
         fernet_key, jwt_secret = _ensure_persistent_secrets(
             app_env=self.APP_ENV,
             current_fernet=self.FERNET_KEY,

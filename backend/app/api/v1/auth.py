@@ -17,7 +17,7 @@ from app.api.deps import (
     is_pure_viewer,
 )
 from app.config import settings
-from app.core.rbac import DEMO_BRAND_CODE, get_user_permissions, get_user_role_codes
+from app.core.rbac import DEMO_BRAND_CODE, get_user_permissions, get_user_role_codes, user_has_permissions
 from app.core.security import (
     create_access_token,
     evaluate_password_strength,
@@ -70,6 +70,7 @@ def build_user_profile(user: User) -> UserProfile:
         brand_ids = sorted({b.id for b in sorted_brands})
     avatar_url = f"/api/v1/auth/avatars/{user.avatar_path}" if user.avatar_path else None
     return UserProfile(
+        clip_lab_dev=settings.CLIP_LAB_DEV and user_has_permissions(user, ("clip_lab:read", "clip_lab:annotate")),
         id=user.id,
         username=user.username,
         display_name=user.display_name,

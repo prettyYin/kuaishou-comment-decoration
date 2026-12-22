@@ -10,6 +10,7 @@ from app.models.auth import (
     UserRole,
 )
 from app.models.base import Base, BigIntFK, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, utcnow_naive
+from app.models.clip_lab import ClipJob, ClipRevision, ClipSource, ClipUpload
 from app.models.live import (
     FeishuNotificationGroup,
     FeishuSendLog,
@@ -59,6 +60,10 @@ __all__ = [
     "Brand",
     "UserBrand",
     "BrandSpu",
+    "ClipJob",
+    "ClipRevision",
+    "ClipSource",
+    "ClipUpload",
     "ExternalCredential",
     "CredentialPoolItem",
     "KuaishouOAuthAccount",

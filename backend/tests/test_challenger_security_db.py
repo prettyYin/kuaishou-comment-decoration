@@ -25,11 +25,12 @@ from app.models import Base
 from app.models.auth import AuditLog, Permission, Role, User
 
 
-def test_mysql8_ddl_offline_compilation_all_23_tables() -> None:
-    """Verify MySQL 8.0 DDL across all 23 ORM tables: no FK type mismatch, no unbounded VARCHAR, utf8mb4."""
+def test_mysql8_ddl_offline_compilation_all_tables() -> None:
+    """Verify MySQL DDL including the clip lab tables."""
     dialect = mysql.dialect()
     tables = list(Base.metadata.sorted_tables)
-    assert len(tables) == 30, f"Expected 30 tables, found {len(tables)}"
+    assert len(tables) == 38, f"Expected 38 tables, found {len(tables)}"
+    assert {"clip_sources", "clip_uploads", "clip_revisions", "clip_jobs"} <= {t.name for t in tables}
 
     non_fk_id_cols = {
         "updated_by",

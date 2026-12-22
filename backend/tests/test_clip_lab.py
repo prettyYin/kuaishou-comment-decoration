@@ -1,0 +1,293 @@
+"""Real HTTP, independent worker sessions and local files, isolated per test."""
+from datetime import timedelta
+from io import BytesIO
+import json
+import subprocess
+import zipfile
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app import clip_worker
+from app.config import settings
+from app.models import (
+    Brand, BrandSpu, ClipJob, ClipRevision, ClipSource, Permission, Role, User, utcnow_naive,
+)
+from app.services import clip_engine
+from app.services.clip_lab_storage import CHUNK_SIZE, media_path
+
+BASE = "/api/v1/clip-lab"
+
+
+@pytest.fixture()
+def product(db_session, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path / "media"))
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", True)
+    brand = Brand(name="实拍测试品牌", code="CLIP_TEST")
+    db_session.add(brand)
+    db_session.flush()
+    spu = BrandSpu(brand_id=brand.id, name="遮瑕液")
+    db_session.add(spu)
+    db_session.commit()
+    return {"brand_id": brand.id, "spu_id": spu.id}
+
+
+@pytest.fixture()
+def fake_engine(monkeypatch):
+    def analyze(source, work, *, progress):
+        assert source.read_bytes()
+        progress(25)
+        (work / "preview.mp4").write_bytes(b"preview")
+        (work / "cover.jpg").write_bytes(b"cover")
+        (work / "index.json").write_text(
+            json.dumps({"frame_times_ms": [n * 1000 / 30 for n in range(30)]}), encoding="utf-8"
+        )
+        return dict(width=100, height=100, fps=30.0, frame_count=30, duration_ms=1000,
+                    has_audio=True, cuts=[10, 12, 22], engine="fixture")
+
+    def export(source, work, cuts, directory, *, progress):
+        progress(50)
+        files = []
+        for start, end in zip([0, *cuts], [*cuts, 30]):
+            if end - start >= 4:
+                path = directory / f"{start}.mp4"
+                path.write_bytes(bytes(range(start, end)))
+                files.append(path)
+        return files
+
+    monkeypatch.setattr(clip_engine, "analyze", analyze)
+    monkeypatch.setattr(clip_engine, "frame_jpeg", lambda source, work, n: bytes([n]))
+    monkeypatch.setattr(clip_engine, "export_clips", export)
+
+
+def begin(client, headers, product, data, batch=None):
+    response = client.post(f"{BASE}/uploads", headers=headers, json={
+        **product, "filename": "测试_1.mp4", "size_bytes": len(data), "batch_id": batch or uuid4().hex,
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["received"] == [] and body["chunk_size"] == 4 * 1024 * 1024
+    return f"{BASE}/uploads/{body['upload_id']}"
+
+
+def part(client, headers, path, n, data):
+    return client.put(f"{path}/parts/{n}", headers=headers, files={"file": ("part", data)})
+
+
+def upload(client, headers, product, data=b"fixture", batch=None):
+    path = begin(client, headers, product, data, batch)
+    for n, start in enumerate(range(0, len(data), CHUNK_SIZE)):
+        assert part(client, headers, path, n, data[start:start + CHUNK_SIZE]).json()["ok"]
+    response = client.post(f"{path}/complete", headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_part_resume_and_product_dedup(client, super_admin_headers, product, db_session):
+    h = super_admin_headers
+    data = b"x" * CHUNK_SIZE + b"end"
+    path = begin(client, h, product, data)
+    assert part(client, h, path, 2, b"end").status_code == 400
+    assert part(client, h, path, 1, b"short").status_code == 400
+    assert part(client, h, path, 1, b"end").status_code == 200
+    assert part(client, h, path, 1, b"end").status_code == 200
+    assert part(client, h, path, 1, b"bad").status_code == 409
+    assert client.get(path, headers=h).json()["received"] == [1]
+    assert client.post(f"{path}/complete", headers=h).status_code == 409
+    assert part(client, h, path, 0, data[:-3]).status_code == 200
+    result = client.post(f"{path}/complete", headers=h).json()
+    assert result["duplicate"] is False
+    assert client.post(f"{path}/complete", headers=h).json() == result
+    assert part(client, h, path, 1, b"end").status_code == 409
+    batch = uuid4().hex
+    assert upload(client, h, product, data, batch) == {**result, "duplicate": True}
+    filters = client.get(f"{BASE}/filters", headers=h).json()
+    assert len(filters["creators"]) == 1
+    assert len(filters["batches"]) == 2
+    assert filters["batches"][0]["id"] == batch and filters["batches"][0]["count"] == 1
+    params = dict(batch_id=batch, search="_1", status="queued", **product)
+    page = client.get(f"{BASE}/sources", params=params, headers=h).json()
+    assert page["total"] == 1
+    assert page["items"][0]["segment_count"] == 0
+    assert "frame_times_ms" not in page["items"][0]
+    assert client.get(f"{BASE}/sources", params={"search": "%"}, headers=h).json()["total"] == 0
+    source = db_session.get(ClipSource, result["source_id"])
+    assert media_path(source.storage_key).read_bytes() == data
+    assert len(list(db_session.scalars(select(ClipJob)))) == 1
+    other = BrandSpu(brand_id=product["brand_id"], name="遮瑕膏")
+    db_session.add(other)
+    db_session.commit()
+    assert not upload(client, h, {**product, "spu_id": other.id}, data)["duplicate"]
+
+
+def test_detail_revisions_export_version(client, super_admin_headers, product, fake_engine, monkeypatch):
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    url = f"{BASE}/sources/{sid}"
+    assert client.get(f"{url}/preview", headers=h).status_code == 409
+    assert clip_worker.process_one()
+    assert not clip_worker.process_one()
+    details = client.get(url, headers=h).json()
+    assert details["status"] == "ready" and details["version"] == 1
+    assert details["progress"] == 100 and details["segment_count"] == 4
+    assert details["confirmed_cuts"] is None
+    assert details["original_cuts"] == details["cuts"] == [10, 12, 22]
+    assert len(details["frame_times_ms"]) == 30
+    assert client.get(f"{url}/cover", headers=h).content == b"cover"
+    assert client.get(f"{url}/preview", headers=h).content == b"preview"
+    assert client.get(f"{url}/frames/29", headers=h).content == bytes([29])
+    assert client.get(f"{url}/frames/30", headers=h).status_code == 400
+
+    def save(version, cuts, confirm=False):
+        return client.patch(f"{url}/cuts", headers=h,
+                            json={"version": version, "cuts": cuts, "confirm": confirm})
+
+    for invalid in ([0], [30], [2, 2], [5, 3], [1.5], [True]):
+        assert save(1, invalid).status_code == 422
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
+    assert save(1, [1]).status_code == 403
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", True)
+    confirmed = save(1, [], True).json()
+    assert confirmed["confirmed"] and confirmed["confirmed_cuts"] == []
+    assert save(1, [11]).status_code == 409
+    draft = save(2, [9, 11]).json()
+    assert draft["version"] == 3 and not draft["confirmed"]
+    assert draft["confirmed_cuts"] == [] and draft["original_cuts"] == [10, 12, 22]
+    assert client.get(url, headers=h).json()["cuts"] == [9, 11]
+    assert client.post(f"{url}/exports", headers=h, json={"version": 2}).status_code == 409
+    job = client.post(f"{url}/exports", headers=h, json={"version": 3}).json()
+    export = f"{BASE}/exports/{job['id']}"
+    assert client.post(f"{url}/exports", headers=h, json={"version": 3}).json() == job
+    assert client.get(f"{export}/download", headers=h).status_code == 409
+    assert save(3, [10], True).json()["version"] == 4
+    assert clip_worker.process_one()
+    assert client.get(export, headers=h).json()["status"] == "ready"
+    with zipfile.ZipFile(BytesIO(client.get(f"{export}/download", headers=h).content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["version"] == 3 and manifest["cuts"] == [9, 11]
+        assert manifest["segments"][1]["excluded"]
+        assert archive.read("clip_00000001.mp4") == bytes(range(9))
+        assert archive.read("clip_00000003.mp4") == bytes(range(11, 30))
+        assert len(archive.namelist()) == 3
+
+
+def test_failed_retry_reclaim_and_stale_worker(client, super_admin_headers, product,
+                                              fake_engine, db_session, monkeypatch):
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    url = f"{BASE}/sources/{sid}"
+
+    def broken(*args, **kwargs):
+        raise FileNotFoundError("private file path")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(clip_engine, "analyze", broken)
+        assert clip_worker.process_one()
+    failed = client.get(url, headers=h).json()
+    assert failed["status"] == "failed" and "private" not in failed["error"]
+    assert client.post(f"{url}/retry", headers=h).json()["status"] == "queued"
+    assert client.post(f"{url}/retry", headers=h).status_code == 409
+    job_id, stale_attempt = clip_worker._claim()
+    assert not clip_worker.process_one()
+    clip_worker._heartbeat(job_id, stale_attempt, 65)
+    assert client.get(url, headers=h).json()["progress"] == 65
+    job = db_session.get(ClipJob, job_id)
+    job.lease_until = utcnow_naive() - timedelta(seconds=1)
+    db_session.commit()
+    assert clip_worker.process_one()
+    clip_worker._publish(job_id, stale_attempt, {})
+    assert client.get(url, headers=h).json()["status"] == "ready"
+    assert len(list(db_session.scalars(select(ClipRevision)))) == 1
+    assert client.post(f"{url}/retry", headers=h).status_code == 409
+
+
+def test_brand_permissions_and_soft_delete(client, super_admin_headers, product, fake_engine,
+                                           db_session, operator_headers, viewer_headers):
+    h = super_admin_headers
+    url = f"{BASE}/sources"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=viewer_headers).status_code == 403
+    assert client.post(f"{BASE}/uploads", headers=h, json={
+        **product, "filename": "../bad.mp4", "size_bytes": 1, "batch_id": uuid4().hex
+    }).status_code == 422
+    sid = upload(client, h, product)["source_id"]
+    pending = begin(client, h, product, b"more")
+    assert clip_worker.process_one()
+    job_id = client.post(f"{url}/{sid}/exports", headers=h, json={"version": 1}).json()["id"]
+    assert clip_worker.process_one()
+    role = db_session.scalar(select(Role).where(Role.code == "operation_specialist"))
+    role.permissions = list(db_session.scalars(select(Permission).where(Permission.module == "clip_lab")))
+    db_session.commit()
+    op = operator_headers
+    assert client.get(url, headers=op).json()["total"] == 0
+    assert client.get(url, headers=op, params=product).status_code == 403
+    for tail in ("", "/cover", "/preview", "/frames/0"):
+        assert client.get(f"{url}/{sid}{tail}", headers=op).status_code == 404
+    for tail in ("", "/download"):
+        assert client.get(f"{BASE}/exports/{job_id}{tail}", headers=op).status_code == 404
+    user = db_session.scalar(select(User).where(User.username == "operator_test"))
+    user.brands.append(db_session.get(Brand, product["brand_id"]))
+    db_session.commit()
+    assert client.get(url, headers=op).json()["total"] == 1
+    assert client.get(pending, headers=op).status_code == 404
+    assert client.get(f"{url}/{sid}/cover", headers=op).status_code == 200
+    role.permissions = [p for p in role.permissions if p.code == "clip_lab:read"]
+    db_session.commit()
+    assert client.get(f"{BASE}/exports/{job_id}/download", headers=op).status_code == 403
+    assert client.patch(f"{url}/{sid}/cuts", headers=op, json={
+        "version": 1, "confirm": True, "cuts": []}).status_code == 403
+    db_session.get(ClipSource, sid).deleted_at = utcnow_naive()
+    db_session.commit()
+    assert client.get(url, headers=h).json()["total"] == 0
+    assert client.get(f"{BASE}/exports/{job_id}/download", headers=h).status_code == 404
+    assert client.get(f"{BASE}/filters", headers=h).json() == {"creators": [], "batches": []}
+
+
+def test_real_video_import_correct_reopen_and_export(client, super_admin_headers, product, tmp_path):
+    try:
+        ffmpeg = clip_engine._tool("ffmpeg")
+        clip_engine._tool("ffprobe")
+    except clip_engine.ClipEngineError:
+        pytest.skip("Requires FFmpeg and FFprobe")
+    movie = tmp_path / "known.mp4"
+    frames = b"".join(bytes(rgb) * (64 * 96 * length) for rgb, length in [
+        ((245, 0, 0), 36), ((0, 245, 0), 48), ((0, 0, 245), 96)])
+    subprocess.run([
+        ffmpeg, "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", "64x96",
+        "-framerate", "30", "-i", "pipe:0", "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+        "-c:a", "aac", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(movie)
+    ], input=frames, check=True, capture_output=True, timeout=30)
+    h = super_admin_headers
+    sid = upload(client, h, product, movie.read_bytes())["source_id"]
+    url = f"{BASE}/sources/{sid}"
+    assert clip_worker.process_one()
+    report = client.get(url, headers=h).json()
+    assert report["status"] == "ready", report["error"]
+    assert report["has_audio"] and report["frame_count"] == 180
+    assert report["cuts"] == [36, 84]
+    for n in (83, 84):
+        assert client.get(f"{url}/frames/{n}", headers=h).content.startswith(bytes([255, 216]))
+    for version, end in ((1, 85), (2, 84)):
+        assert client.patch(f"{url}/cuts", headers=h, json={
+            "version": version, "confirm": version == 2, "cuts": [36, end]}).status_code == 200
+    assert client.get(url, headers=h).json()["confirmed_cuts"] == [36, 84]
+    job = client.post(f"{url}/exports", headers=h, json={"version": 3}).json()
+    assert clip_worker.process_one()
+    cached = client.post(f"{url}/exports", headers=h, json={"version": 3}).json()
+    assert cached["id"] == job["id"] and cached["status"] == "ready"
+    exported = client.get(f"{BASE}/exports/{job['id']}/download", headers=h)
+    assert exported.status_code == 200
+    with zipfile.ZipFile(BytesIO(exported.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["has_audio"] and manifest["version"] == 3
+        assert manifest["segments"][1]["end_frame"] == manifest["segments"][2]["start_frame"] == 84
+        for pos, count in enumerate([36, 48, 96]):
+            clip = tmp_path / f"check-{pos}.mp4"
+            clip.write_bytes(archive.read(manifest["segments"][pos]["file"]))
+            raw = subprocess.check_output([
+                ffmpeg, "-v", "error", "-i", str(clip), "-an", "-pix_fmt", "rgb24",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+            ], timeout=30)
+            assert len(raw) == count * 64 * 96 * 3
+            assert min(raw[pos::64 * 96 * 3]) > 220

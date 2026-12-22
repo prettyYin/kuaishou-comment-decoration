@@ -8,7 +8,7 @@ from app.models.auth import Brand, User
 
 DEMO_BRAND_CODE = "demo_showcase"
 
-# Canonical fine-grained CRUD permission definitions across all 11 modules
+# Canonical permissions for each module
 PERMISSION_DEFINITIONS: list[tuple[str, str, str]] = [
     # 直播间监控
     ("live:read", "查看直播监控", "live"),
@@ -30,6 +30,10 @@ PERMISSION_DEFINITIONS: list[tuple[str, str, str]] = [
     ("material:delete", "删除素材", "material"),
     ("rename:execute", "执行金牛素材打标", "material"),
     ("material:recover_tag", "确认补跑素材打标", "material"),
+    ("clip_lab:read", "查看共享成片和处理进度", "clip_lab"),
+    ("clip_lab:import", "导入成片与重试分析", "clip_lab"),
+    ("clip_lab:annotate", "开发者标注与切点确认", "clip_lab"),
+    ("clip_lab:export", "导出镜头片段", "clip_lab"),
     # 包装订单
     ("order:read", "查看包装订单与明细", "order"),
     ("order:create", "发起包装下单与同步", "order"),
