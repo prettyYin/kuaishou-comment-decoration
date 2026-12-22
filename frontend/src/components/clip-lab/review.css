@@ -42,11 +42,14 @@
 .clip-screen { display: block; width: 100%; position: relative; flex: 1; min-height: 0; background-color: var(--clip-monitor-bg) }
 .clip-monitor .clip-screen:disabled { opacity: 1 }
 .clip-screen video, .clip-screen .clip-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
-.clip-input-video, .clip-output-video { position: absolute; inset: 0 }
+.clip-input-video, .clip-output-video, .clip-prior-video { position: absolute; inset: 0 }
+.clip-screen:not([data-view="versions"]) .clip-prior-video,
 .clip-screen[data-view="original"] .clip-output-video,
-.clip-screen[data-view="clean"] .clip-input-video { visibility: hidden; opacity: 0 }
-.clip-screen[data-view="compare"] .clip-input-video { top: 19px; right: 50%; border-right: 1px solid #ffffff2e }
-.clip-screen[data-view="compare"] .clip-output-video { top: 19px; left: 50% }
+.clip-screen:is([data-view="clean"],[data-view="versions"]) .clip-input-video { visibility: hidden; opacity: 0 }
+.clip-screen[data-view="compare"] .clip-input-video, .clip-prior-video { top: 19px; right: 50%; border-right: 1px solid #ffffff2e }
+.clip-screen:is([data-view="compare"],[data-view="versions"]) .clip-output-video { top: 19px; left: 50% }
+.clip-version { border: var(--clip-border); border-radius: 7px; padding: 3px 4px; cursor: pointer; color: var(--text-main); background: var(--surface) }
+.clip-version option { color: var(--text-main); background: var(--bg-primary) }
 .clip-view-label { position: absolute; top: 0; left: 0; width: 50%; font-size: 11px; line-height: 19px; color: #dadbe0 }
 .clip-view-label:last-child { left: 50% }
 .clip-clean-bar, .clip-clean-files, .clip-view-switch, .clip-view-switch button { display: flex; align-items: center; gap: 5px }

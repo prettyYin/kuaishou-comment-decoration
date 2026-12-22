@@ -107,9 +107,17 @@ class ClipExportOut(BaseModel):
     error: str | None
 
 
+class ClipCleanVersion(BaseModel):
+    id: int
+    engine: str
+    count: int
+
+
 class ClipCleanOut(ClipExportOut):
     version: int
     count: int
+    versions: list[ClipCleanVersion] = Field(default_factory=list)
+    can_upgrade: bool = False
 
 
 class ClipLine(BaseModel):

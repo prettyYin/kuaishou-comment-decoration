@@ -43,59 +43,11 @@ def session(model: Path):
     return ort.InferenceSession(graph.SerializeToString(), options, providers=["CPUExecutionProvider"])
 
 
-def regions(boxes, width, height):
-    """Combine nearby lines and keep disjoint titles and dialogue separate."""
-    bands = []
-    for box in sorted(boxes, key=lambda b: b[1]):
-        if not bands or box[1] > bands[-1][1] + .043:
-            bands.append(([box], box[3]))
-        else:
-            group, bottom = bands[-1]
-            group.append(box)
-            bands[-1] = group, max(bottom, box[3])
-    for group, bottom in bands:
-        center = round((group[0][1]+bottom)*height/2)
-        h = min(height, max(round(width/2), round((bottom-group[0][1])*height*1.65)))
-        y = min(max(0, center-h//2), height-h)
-        yield y, y+h, group
-
-
-def repair(image, boxes, model):
-    h, w = image.shape[:2]
-    for top, stop, group in regions(boxes, w, h):
-        roi = image[top:stop]
-        rh = stop-top
-        patch = cv2.resize(roi, (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
-        mask = np.zeros((HEIGHT, WIDTH), np.uint8)
-        for x0, y0, x1, y1 in group:
-            a, b = round(x0*WIDTH), round(x1*WIDTH)
-            c, d = round((y0*h-top)*HEIGHT/rh), round((y1*h-top)*HEIGHT/rh)
-            d = min(d, int((.92*h-top)*HEIGHT/rh))
-            mask[max(0,c):d, a:b] = 255
-        if not mask.any():
-            continue
-        result = model.run(None, {
-            "image": np.ascontiguousarray(patch.transpose(2, 0, 1)[None, ::-1]),
-            "mask": cv2.bitwise_not(mask)[None, None],
-        })[0][0, ::-1].transpose(1, 2, 0)
-        # Composite only the masked pixels into the original-resolution frame.
-        # The soft seam stays inside the editable area.
-        x, y, pw, ph = cv2.boundingRect(mask)
-        if not pw or not ph:
-            continue
-        x1, x2 = round(x*w/WIDTH), round((x+pw)*w/WIDTH)
-        y1, y2 = round(y*rh/HEIGHT), round((y+ph)*rh/HEIGHT)
-        size = (x2-x1, y2-y1)
-        fill = cv2.resize(result[y:y+ph, x:x+pw], size, interpolation=cv2.INTER_CUBIC)
-        alpha = cv2.GaussianBlur(mask, (5, 5), .85)
-        alpha = cv2.min(alpha, mask)
-        blend = cv2.resize(alpha[y:y+ph, x:x+pw], size).astype(np.float32) / 255
-        dest = roi[y1:y2, x1:x2]
-        dest[:] = cv2.blendLinear(fill, dest, blend, 1-blend)
-
-
 def render(index: Path, recipe: Path, target: Path, model: Path):
     import av
+    # Isolated mode (-I) intentionally excludes the working directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from clip_temporal import cleaned_frames
 
     cv2.setNumThreads(1)
     info = json.loads(index.read_bytes())
@@ -106,7 +58,9 @@ def render(index: Path, recipe: Path, target: Path, model: Path):
     pts = info["frame_pts"] + [info["end_pts"]]
     durations = {p-pts[0]: q-p for p, q in zip(pts, pts[1:])}
     cuts = set(plan["cuts"])
-    frames = plan["regions"]
+    stats = {"borrowed_pixels": 0, "model_pixels": 0, "detail": []}
+    if len(plan["regions"]) != info["frame_count"]:
+        raise ValueError("Incomplete region plan")
     with av.open(str(target), "w") as output:
         stream = output.add_stream("libx264", rate=Fraction(str(info["fps"])).limit_denominator(1001))
         codec = stream.codec_context
@@ -121,14 +75,7 @@ def render(index: Path, recipe: Path, target: Path, model: Path):
                 packet.duration = durations[packet.pts]
                 output.mux(packet)
 
-        for i, boxes in enumerate(frames):
-            raw = sys.stdin.buffer.read(w*h*3)
-            if len(raw) != w*h*3:
-                raise ValueError(f"Missing frame {i}")
-            img = np.frombuffer(raw, np.uint8).reshape(h, w, 3)
-            if boxes:
-                img = img.copy()
-                repair(img, boxes, net)
+        for i, img in enumerate(cleaned_frames(sys.stdin.buffer, w, h, plan, net, stats)):
             if w % 2 or h % 2:
                 img = cv2.copyMakeBorder(img, 0, h%2, 0, w%2, cv2.BORDER_REPLICATE)
             frame = av.VideoFrame.from_ndarray(img, format="bgr24")
@@ -141,6 +88,7 @@ def render(index: Path, recipe: Path, target: Path, model: Path):
         mux(stream.encode())
         if sys.stdin.buffer.read(1):
             raise ValueError("Frame count exceeds index")
+    target.with_name("temporal.json").write_text(json.dumps(stats), encoding="utf-8")
 
 
 if __name__ == "__main__":

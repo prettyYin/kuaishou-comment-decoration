@@ -515,7 +515,7 @@ def test_clean_auto_retry_scope_and_version(client, super_admin_headers, product
         folder.mkdir(parents=True)
         for name in ("clean.mp4", "preview.mp4", "clips.zip"):
             (folder / name).write_bytes(name.encode())
-        return {"root": "Clean/fixture", "count": len(revision.cuts) + 1}
+        return {"root": "Clean/fixture", "count": len(revision.cuts) + 1, "engine": clip_clean.ENGINE}
 
     monkeypatch.setattr(clip_clean, "generate", generate)
     assert clip_worker.process_one()
@@ -547,3 +547,55 @@ def test_clean_auto_retry_scope_and_version(client, super_admin_headers, product
     assert client.get(path + "/download", headers=h).content == b"clips.zip"
     monkeypatch.setattr(settings, "CLIP_CLEAN", False)
     assert client.get(path + "/preview", headers=h).status_code == 404
+
+
+def test_clean_upgrade_keeps_archives_and_previous_playback(
+    client, super_admin_headers, product, fake_engine, monkeypatch,
+):
+    from app.services import clip_clean
+
+    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    url = f"{BASE}/sources/{sid}/clean"
+    assert clip_worker.process_one()
+
+    def generate(*_):
+        key = "Clean/" + clip_clean.ENGINE
+        path = media_path(key)
+        path.mkdir(parents=True)
+        for name in ["preview.mp4", "clean.mp4", "clips.zip"]:
+            (path / name).write_bytes(clip_clean.ENGINE.encode())
+        return {"engine": clip_clean.ENGINE, "root": key, "count": 4}
+
+    def post():
+        return client.post(url, headers=h, json={"version": 1}).json()
+
+    monkeypatch.setattr(clip_clean, "generate", generate)
+    current = clip_clean.ENGINE
+    with monkeypatch.context() as ctx:
+        ctx.setattr(clip_clean, "ENGINE", "migan-ocr-v1")
+        assert clip_worker.process_one()
+    legacy = client.get(url, headers=h).json()
+    assert legacy["can_upgrade"] and len(legacy["versions"]) == 1
+    started = post()
+    assert started["id"] != legacy["id"] and started["versions"] == legacy["versions"]
+    assert post() == started
+
+    def fail(*_):
+        raise RuntimeError("失败")
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(clip_clean, "generate", fail)
+        assert clip_worker.process_one()
+    failed = client.get(url, headers=h).json()
+    assert failed["status"] == "failed" and failed["versions"] == legacy["versions"]
+    retry = post()
+    assert clip_worker.process_one()
+    ready = post()
+    assert ready["id"] == retry["id"] and not ready["can_upgrade"]
+    assert [v["engine"] for v in ready["versions"]] == [current, "migan-ocr-v1"]
+    for item in ready["versions"]:
+        assert "root" not in item
+        for action in ("preview", "download", "download?full=true"):
+            assert client.get(f"{BASE}/clean/{item['id']}/{action}", headers=h).content == item["engine"].encode()

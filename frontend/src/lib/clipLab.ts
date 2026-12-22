@@ -64,9 +64,16 @@ export interface ClipExport {
   progress:number
   error:string|null
 }
+export interface CleanVersion {
+  id: number;
+  engine: string;
+  count: number;
+}
 export interface CleanJob extends ClipExport {
   version: number;
   count: number;
+  versions: CleanVersion[];
+  can_upgrade: boolean;
 }
 export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
 export interface ShotRange {

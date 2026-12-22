@@ -19,7 +19,7 @@ from app.services.clip_engine import (
 
 BACKEND = Path(__file__).resolve().parents[2]
 LOCAL = BACKEND / "data" / "clip-lab"
-ENGINE = "migan-ocr-v1.1"
+ENGINE = "temporal-migan-v2"
 PROTECTED = re.compile(r"备案|网备|妆特字|妆字|仅供参考|效果因人|仅为演示|AI生成|人工智能生成", re.I)
 
 

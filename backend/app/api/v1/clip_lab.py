@@ -22,8 +22,9 @@ from app.models import (
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
-    ClipCleanOut, ClipLineEdit, ClipScriptOut, ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
+    ClipCleanOut, ClipCleanVersion, ClipLineEdit, ClipScriptOut, ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
+from app.services.clip_clean import ENGINE as CLEAN_ENGINE
 from app.services.clip_groups import MIN_SECONDS, reused
 from app.services.clip_actions import material_groups
 from app.services.clip_thumbnails import MANIFEST, sheet_name
@@ -533,17 +534,29 @@ def download_export(job_id: int, db: DB, user: Exporter) -> FileResponse:
 def _clean_job(db: Session, source_id: int, revision: ClipRevision) -> ClipCleanOut | None:
     if not settings.CLIP_CLEAN:
         raise HTTPException(404, "未启用去字幕")
-    job = db.scalar(select(ClipJob).where(
+    # A comparison always uses the same immutable shot boundaries. Keep previous
+    # renders accessible during an upgrade and after a failed attempt.
+    jobs = db.scalars(select(ClipJob).where(
         ClipJob.source_id == source_id, ClipJob.kind == "clean", ClipJob.revision_id == revision.id,
-    ).order_by(ClipJob.id.desc()).limit(1))
-    if job is None:
+    ).order_by(ClipJob.id.desc())).all()
+    if not jobs:
         return None
+    job = jobs[0]
     result = job.result or {}
     out = ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=result.get("count", 0))
-    if job.status == "ready":
-        folder = media_path(result["root"])
-        if not all((folder / f).is_file() for f in ("clean.mp4", "preview.mp4", "clips.zip")):
-            out.status, out.error = "failed", "去字幕文件不完整，请重新生成"
+    for prior in jobs:
+        if prior.status != "ready":
+            continue
+        files = prior.result or {}
+        folder = media_path(files["root"]) if files.get("root") else None
+        if not folder or not all((folder / f).is_file() for f in ("clean.mp4", "preview.mp4", "clips.zip")):
+            if prior.id == job.id:
+                out.status, out.error = "failed", "去字幕文件不完整，请重新生成"
+            continue
+        out.versions.append(ClipCleanVersion(
+            id=prior.id, engine=files.get("engine", "legacy"), count=files["count"],
+        ))
+    out.can_upgrade = out.status == "ready" and not any(v.engine == CLEAN_ENGINE for v in out.versions)
     return out
 
 
@@ -559,12 +572,13 @@ def start_clean(source_id: int, payload: ClipExportIn, db: DB, user: Exporter) -
     if source.version != payload.version:
         raise HTTPException(409, "切点版本已变更，请刷新后再生成")
     previous = _clean_job(db, source_id, revision)
-    if previous and previous.status != "failed":
+    if previous and previous.status != "failed" and not previous.can_upgrade:
         return previous
     job = ClipJob(source_id=source_id, kind="clean", revision_id=revision.id, created_by=user.id)
     db.add(job)
     db.commit()
-    return ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=0)
+    return ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=0,
+                        versions=previous.versions if previous else [])
 
 
 def _clean_file(db, user, job_id, name):
