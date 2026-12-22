@@ -18,7 +18,7 @@
 | `clip_segments` | id, revision_id, ordinal, kind, start_frame, end_frame, usable_start, usable_end, excluded_from_output, reason, confidence | 原镜头和转场按顺序覆盖原片。唯一 `(revision_id, ordinal)`。可用区间只在本段范围内缩短。独立的 1～3 帧残片保留源区间，标记整段排除并记录原因。 |
 | `clip_actions` | id, spu_id, standard_name, parent_id, active, aliases | 词库由开发人员维护。产品内标准名称唯一。历史别名可映射到固定动作 ID，失效词不破坏旧标注。 |
 | `clip_action_spans` | id, revision_id, action_id, start_frame, end_frame, ordinal, confidence, origin, label_snapshot | 一个镜头允许多动作，一个动作也可跨镜。按开始帧、序号稳定排序。索引 `(revision_id, start_frame)`。 |
-| `clip_groups` | id, revision_id, parent_id, start_frame, end_frame, subject_key, continuity_status | 同一原片上的连续区间。允许嵌套，子组包含于父组，禁止循环。以时间包含关系关联镜头和动作。组内模特不一致时拆组，遇到不确定的连续关系保留子镜头。 |
+| `clip_groups` | id, revision_id, parent_id, kind, start_frame, end_frame, subject_key, continuity_status | 同一原片上的连续区间。允许嵌套，子组包含于父组，禁止循环。动作组要求同一模特。推荐段可包含不同模特的演示组和单镜，推荐人标签只属于推荐段及其对应出镜，不能传给全部子镜头。 |
 | `clip_annotations` | id, revision_id, operation, target_key, before_json, after_json, created_by, created_at | 移动切点、删误切、组合、改词作为不同事件。开发环境专用。训练只取显式确认的数据。 |
 
 确认时核对答案与源片归属，冻结当前草稿的快照，只更新所选项目的指针。后续编辑从该快照派生草稿。若某处修改影响已确认的其他项目，记录复查区间，保留原答案。评估时固定当次读取的分项答案 ID。归档时禁止沿外键级联删除有引用的源片。软删除与同文件重传冲突时，仅在有权限并完成恢复后重新启用原记录。
