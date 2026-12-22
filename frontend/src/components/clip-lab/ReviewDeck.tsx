@@ -6,7 +6,7 @@ import { frameTime, timecode, type Segment } from "./reviewClock";
 import { SourceFrame } from "./SourceFrame";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
-import { groupName, shotRange, RecommendationList, type GroupState } from "./RecommendationList";
+import { foldTitle, groupName, shotRange, RecommendationList, type GroupState } from "./RecommendationList";
 
 interface DeckProps {
   source: ClipDetail;
@@ -101,7 +101,7 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
   const active = state.rows.findIndex((s) => s.end > preview.frame && !(s.header && s.group?.expanded));
   const activeRow = state.rows[active];
   const numberWidth = Math.max(String(state.rows.at(-1)?.shot ?? 0).length, 2,
-    ...state.visibleGroups.map((g) => shotRange(g).length + 0.5)) + "ch";
+    ...state.folds.map((g) => shotRange(g).length + 0.5)) + "ch";
   useLayoutEffect(() => {
     const el = list.current;
     const row = el?.querySelector<HTMLElement>('[data-active="true"]');
@@ -138,14 +138,15 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
           const startMs = frameTime(source, start);
           const endMs = frameTime(source, end);
           const number = header && group ? shotRange(group) : String(shot).padStart(2, "0");
-          const title = header ? number + " · " + groupName : "镜头 " + shot;
+          const title = header && group ? foldTitle(group) : "镜头 " + shot;
+          const recommendation = header && group?.kind === "kol";
           const action = header ? (group?.expanded ? "收起" : "展开") : "定位";
           const playing = preview.playing && preview.frame >= start && preview.frame < end;
           const playLabel = (playing ? "暂停" : "播放") + title;
           return (
             <div className={"clip-shot" + (header ? " clip-group-row" : group ? " clip-child-shot" : "")}
-              key={header ? "group-" + start : start} data-active={current} style={group?.tint}>
-              <button type="button" className="clip-shot-info" onClick={() => header ? state.toggle(start) : preview.seek(start)}
+              key={header ? group?.key : start} data-active={current} style={group?.tint}>
+              <button type="button" className="clip-shot-info" onClick={() => header && group ? state.toggle(group.key) : preview.seek(start)}
                 aria-expanded={header ? group?.expanded : undefined} aria-label={action + title} aria-current={current}>
                 <span className="clip-shot-no" style={{ width: numberWidth }}>{number}</span>
                 <span className="clip-shot-thumb">
@@ -157,11 +158,10 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
                     {timecode(startMs)} – {timecode(endMs)}
                     {header && <ChevronRight size={15} className="clip-group-chevron" />}
                   </span>
-                  <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                    {start}–{end - 1} 帧
-                    {header && <span className="clip-badge clip-group-tag">{groupName}</span>}
+                  {(recommendation || excluded) && <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                    {recommendation && <span className="clip-badge clip-group-tag">{groupName}</span>}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
-                  </span>
+                  </span>}
                 </span>
               </button>
               <button type="button" className="clip-icon clip-shot-play" disabled={!preview.ready}
@@ -171,7 +171,7 @@ function ShotList({ source, preview, onInspect, recommendations: state }: DeckPr
               </button>
               <button type="button" className="clip-icon" disabled={start === 0}
                 title={start === 0 ? "首镜没有前置切点" : "检查该镜头的入点"}
-                aria-label={(header ? "检查推荐段入点 " : "检查切点 ") + start} onClick={() => onInspect(start)}>
+                aria-label={(recommendation ? "检查推荐段入点 " : "检查切点 ") + start} onClick={() => onInspect(start)}>
                 <Scissors size={16} />
               </button>
             </div>

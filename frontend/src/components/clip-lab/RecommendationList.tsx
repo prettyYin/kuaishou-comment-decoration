@@ -3,52 +3,67 @@ import { AudioLines, ChevronDown, LoaderCircle, Pause, Play, RefreshCw } from "l
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { clipApi, type ClipDetail, type Recommendation, type Recommendations, type GroupCategory } from "@/lib/clipLab";
+import { clipApi, type ClipDetail, type Recommendation, type Recommendations, type GroupCategory, type ShotRange } from "@/lib/clipLab";
 import { frameTime, timecode, type Segment } from "./reviewClock";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
 export const groupName = "KOL/KOC推荐";
-export const shotRange = (g: Recommendation) => g.first_shot + "~" + g.last_shot;
+export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
-type DisplayGroup = Recommendation & { tint: CSSProperties; expanded: boolean };
+type Fold = ShotRange & { key: string; kind: "kol" | "action"; tint: CSSProperties; expanded: boolean };
+type DisplayGroup = Recommendation & Fold;
+export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "kol" ? " · " + groupName : "");
 interface DisplayRow extends Segment {
   shot: number;
-  group?: DisplayGroup;
+  group?: Fold;
   header?: boolean;
 }
 
-function displayRows(segments: Segment[], groups: DisplayGroup[]) {
+function displayRows(segments: Segment[], groups: Fold[], actions: Fold[]) {
+  const parents = new Map(groups.map((g) => [g.first_shot, g]));
+  const children = new Map(actions.map((g) => [g.first_shot, g]));
   const rows: DisplayRow[] = [];
-  let next = 0;
+  const folds: Fold[] = [];
+  function header(g: Fold) {
+    folds.push(g);
+    rows.push({ start: g.start_frame, end: g.end_frame, length: g.end_frame - g.start_frame,
+      excluded: false, shot: g.first_shot, group: g, header: true });
+  }
+  let parent: Fold | undefined;
+  let action: Fold | undefined;
   segments.forEach((s, i) => {
-    const g = groups[next];
-    if (!g || s.start < g.start_frame) {
-      rows.push({ ...s, shot: i + 1 });
-      return;
+    const shot = i + 1;
+    if (!parent || shot > parent.last_shot) parent = parents.get(shot);
+    if (parent?.first_shot === shot) header(parent);
+    if (parent && !parent.expanded) return;
+    if (!action || shot > action.last_shot) {
+      action = children.get(shot);
+      // When the two ranges coincide, one click should expose the physical shots.
+      if (action && parent) {
+        action = action.first_shot === parent.first_shot && action.last_shot === parent.last_shot
+          ? undefined : { ...action, tint: parent.tint };
+      }
     }
-    if (s.start === g.start_frame) {
-      rows.push({ start: s.start, end: g.end_frame, length: g.end_frame - s.start,
-        excluded: false, shot: i + 1, group: g, header: true });
-    }
-    if (g.expanded) rows.push({ ...s, shot: i + 1, group: g });
-    if (s.end === g.end_frame) next++;
+    if (action?.first_shot === shot) header(action);
+    if (action && !action.expanded) return;
+    rows.push({ ...s, shot, group: action ?? parent });
   });
-  return rows;
+  return { rows, folds, track: rows.filter((r) => !r.header || !r.group?.expanded) };
 }
 
-export function useRecommendations({ id, version }: ClipDetail, blocked: boolean, segments: Segment[]) {
+export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: boolean, segments: Segment[]) {
   const { can } = useAuth();
   const [data, setData] = useState<Recommendations>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<number[]>([]);
-  const toggle = (start: number) => setExpanded((old) =>
-    old.includes(start) ? old.filter((v) => v !== start) : [...old, start]);
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const toggle = (key: string) => setExpanded((old) =>
+    old.includes(key) ? old.filter((v) => v !== key) : [...old, key]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -82,7 +97,7 @@ export function useRecommendations({ id, version }: ClipDetail, blocked: boolean
     }
   }
   const running = data?.status === "processing" || data?.status === "queued";
-  const { groups, visibleGroups, rows, track } = useMemo(() => {
+  const { groups, visibleGroups, rows, folds, track } = useMemo(() => {
     const indices = new Map(segments.map((s, i) => [s.start, i]));
     indices.set(segments[segments.length - 1].end, segments.length);
     const groups: DisplayGroup[] = (data?.groups ?? []).flatMap((g, i) => {
@@ -91,14 +106,25 @@ export function useRecommendations({ id, version }: ClipDetail, blocked: boolean
       if (first === undefined || last === undefined) return [];
       const hue = [169, 29, 218, 333, 100][i] ?? (i * 137.508) % 360;
       const tint = { "--group-tint": "hsl(" + hue + " 79% 47%)" } as CSSProperties;
-      return [{ ...g, first_shot: first + 1, last_shot: last, tint, expanded: expanded.includes(g.start_frame) }];
+      const key = "kol-" + g.start_frame + "-" + g.end_frame;
+      return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "kol", expanded: expanded.includes(key) }];
     });
     const visibleGroups = groups.filter((g) => g.category !== "exclude");
-    const rows = displayRows(segments, visibleGroups);
-    return { groups, visibleGroups, rows, track: rows.filter((r) => !r.header || !r.group?.expanded) };
-  }, [segments, data, expanded]);
+    const actions: Fold[] = (data?.version === version ? data.actions ?? [] : []).flatMap((g) => {
+      const first = indices.get(g.start_frame);
+      const last = indices.get(g.end_frame);
+      if (first === undefined || last === undefined || last - first !== g.last_shot - g.first_shot + 1) return [];
+      // A changed internal cut invalidates the action, even with identical outer boundaries.
+      const inner = cuts.slice(g.first_shot - 1, g.last_shot - 1);
+      if (inner.some((cut, i) => segments[first + 1 + i].start !== cut)) return [];
+      const key = "action-" + g.start_frame + "-" + g.end_frame;
+      const tint = { "--group-tint": "var(--accent-1)" } as CSSProperties;
+      return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "action", expanded: expanded.includes(key) }];
+    });
+    return { groups, visibleGroups, ...displayRows(segments, visibleGroups, actions) };
+  }, [segments, data, expanded, version, cuts]);
   return {
-    data, groups, visibleGroups, rows, track, toggle, running, error, open, setOpen, pending, blocked,
+    data, groups, visibleGroups, rows, folds, track, toggle, running, error, open, setOpen, pending, blocked,
     visible: data?.status !== "disabled",
     editable: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE) && !blocked && !pending && !running,
     refresh: () => setGeneration((v) => v + 1),
@@ -173,7 +199,7 @@ export function RecommendationList({ state, preview, source }: {
           <button className="clip-link" type="button" disabled={!preview.ready} onClick={() => listen(start)}>听起点前后</button>
           <button className="clip-link" type="button" disabled={!preview.ready} onClick={() => listen(end)}>听终点前后</button>
           {g.category !== "exclude" && <button type="button" className="clip-link" onClick={() => {
-            if (!g.expanded) state.toggle(g.start_frame);
+            if (!g.expanded) state.toggle(g.key);
             state.setOpen(false);
           }}>查看子片段</button>}
         </div>

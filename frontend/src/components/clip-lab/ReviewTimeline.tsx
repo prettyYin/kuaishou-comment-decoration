@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ChevronUp, Plus, Scissors, ZoomIn, ZoomOut } from "lucide-react";
 import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
-import { groupName, shotRange, type GroupState } from "./RecommendationList";
+import { foldTitle, groupName, shotRange, type GroupState } from "./RecommendationList";
 import { frameAt, frameTime, timecode, type Segment } from "./reviewClock";
 import { ShotThumbnail } from "./ShotThumbnail";
 
@@ -38,10 +38,10 @@ interface TimelineProps {
 }
 
 export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect, onAdd, recommendations, children }: TimelineProps) {
-  const { track: visible, visibleGroups, toggle, setOpen } = recommendations;
-  const expanded = visibleGroups.filter((g) => g.expanded);
-  function toggleGroup(start: number) {
-    toggle(start);
+  const { track: visible, folds, toggle, setOpen } = recommendations;
+  const expanded = folds.filter((g) => g.expanded);
+  function toggleGroup(key: string) {
+    toggle(key);
     setOpen(false);
   }
   const track = useRef<HTMLDivElement>(null);
@@ -86,9 +86,9 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
           </button>
         </div>
         {expanded.map((g) => (
-          <button key={g.start_frame} type="button" className="clip-badge clip-group-tag clip-collapse"
+          <button key={g.key} type="button" className="clip-badge clip-group-tag clip-collapse"
             style={g.tint} aria-expanded aria-label={"收起 " + shotRange(g)}
-            onClick={() => toggleGroup(g.start_frame)}>
+            onClick={() => toggleGroup(g.key)}>
             <ChevronUp size={14} />收起 {shotRange(g)}
           </button>
         ))}
@@ -133,16 +133,17 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
               {visible.map(({ start, end, excluded, shot, group, header }) => {
                 const offset = frameTime(source, start) / source.duration_ms;
                 const size = frameTime(source, end) / source.duration_ms - offset;
-                const label = header && group ? shotRange(group) + " · " + groupName
+                const label = header && group ? foldTitle(group)
                   : "镜头 " + String(shot).padStart(2, "0") + (excluded ? " · 剔除" : "");
+                const short = group?.kind === "kol" ? groupName : size * totalWidth >= 38 ? label : "›";
                 return (
                   <button key={start} className={"clip-interval" + (excluded ? " short" : group ? " clip-recommendation" : "")}
                     style={{ ...group?.tint, left: offset * 100 + "%", width: size * 100 + "%" }}
                     type="button" title={label} aria-label={(header ? "展开" : "定位到") + label}
                     aria-expanded={header ? false : undefined}
                     aria-current={start <= current && current < end}
-                    onClick={() => header ? toggleGroup(start) : onSeek(start)}>
-                    {header ? (size * totalWidth >= 160 ? "› " + label : groupName)
+                    onClick={() => header && group ? toggleGroup(group.key) : onSeek(start)}>
+                    {header ? (size * totalWidth >= 160 ? "› " + label : short)
                       : size * totalWidth >= 55 ? label : size * totalWidth >= 20 ? shot : ""}
                   </button>
                 );

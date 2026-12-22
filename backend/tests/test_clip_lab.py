@@ -246,6 +246,22 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(f"{BASE}/filters", headers=h).json() == {"creators": [], "batches": []}
 
 
+def test_action_names_are_private_even_when_speech_is_disabled(
+    client, super_admin_headers, product, fake_engine, monkeypatch,
+):
+    from app.api.v1 import clip_lab
+
+    monkeypatch.setattr(settings, "CLIP_RECOMMENDATIONS", False)
+    sid = upload(client, super_admin_headers, product)["source_id"]
+    assert clip_worker.process_one()
+    span = dict(start_frame=12, end_frame=30, first_shot=3, last_shot=4)
+    monkeypatch.setattr(clip_lab, "material_groups", lambda *args: [
+        dict(**span, name="抹黑眼圈_单手抹开", category=["使用演示", "眼下遮瑕"], children=[{"distance": 0}])
+    ])
+    result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
+    assert result["status"] == "disabled" and result["actions"] == [span]
+
+
 def test_thumbnail_backfill_uses_saved_cuts_without_reanalysis(client, super_admin_headers, product,
                                                               fake_engine, monkeypatch):
     h = super_admin_headers

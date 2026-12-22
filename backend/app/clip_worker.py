@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import database
 from app.config import settings
 from app.models import ClipJob, ClipRevision, ClipSource, utcnow_naive
+from app.services.clip_actions import material_groups
 from app.services.clip_groups import MIN_SECONDS
 from app.services.clip_lab_storage import media_path, purge_abandoned_uploads, read_times
 from app.services.clip_thumbnails import ensure_thumbnails
@@ -221,6 +222,10 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
         else:
             job.result = result
         db.commit()
+        # Index every new source, including silent ones. Later speech boundaries
+        # and edited cuts are applied when the review page requests the groups.
+        if job.kind == "analyze":
+            material_groups(source, revision, set())
 
 
 def process_one() -> bool:

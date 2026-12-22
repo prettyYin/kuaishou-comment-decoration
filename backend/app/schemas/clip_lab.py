@@ -122,11 +122,14 @@ class ClipGroupMatch(BaseModel):
     last_shot: int
 
 
-class ClipGroupOut(BaseModel):
+class ClipShotRange(BaseModel):
     start_frame: int
     end_frame: int
     first_shot: int
     last_shot: int
+
+
+class ClipGroupOut(ClipShotRange):
     speech_ratio: float
     start_score: float | None
     end_score: float | None
@@ -149,3 +152,4 @@ class ClipGroupsOut(BaseModel):
     stale: bool = False
     editable: bool = False
     groups: list[ClipGroupOut] = Field(default_factory=list)
+    actions: list[ClipShotRange] = Field(default_factory=list)

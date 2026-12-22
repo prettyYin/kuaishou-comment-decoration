@@ -21,10 +21,11 @@ from app.models import (
 )
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
-    ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut,
+    ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
     ClipStatus, ClipUploaded, ClipUploadIn, ClipUploadOut,
 )
 from app.services.clip_groups import MIN_SECONDS, reused
+from app.services.clip_actions import material_groups
 from app.services.clip_thumbnails import MANIFEST, sheet_name
 from app.services.clip_lab_storage import (
     describe_upload, finish_upload, media_path, read_times, write_part,
@@ -324,6 +325,14 @@ def _related_groups(db: Session, user: User, source: ClipSource):
 @router.get("/sources/{source_id}/recommendations")
 def recommendations(source_id: int, db: DB, user: Reader) -> ClipGroupsOut:
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    out = _recommendations(db, user, source, revision)
+    # Visual demonstrations do not depend on speech, but cannot straddle a recommendation.
+    barriers = {f for g in out.groups if g.category != "exclude" for f in (g.start_frame, g.end_frame)}
+    out.actions = [ClipShotRange.model_validate(g) for g in material_groups(source, revision, barriers)]
+    return out
+
+
+def _recommendations(db: Session, user: User, source: ClipSource, revision: ClipRevision) -> ClipGroupsOut:
     if not settings.CLIP_RECOMMENDATIONS:
         return ClipGroupsOut(version=source.version, status="disabled")
     if not source.stream_info["has_audio"] or source.stream_info["duration_ms"] < MIN_SECONDS * 1000:

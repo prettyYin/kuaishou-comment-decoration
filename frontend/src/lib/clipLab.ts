@@ -44,11 +44,13 @@ export interface ClipExport {
   error:string|null
 }
 export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
-export interface Recommendation {
+export interface ShotRange {
   start_frame: number;
   end_frame: number;
   first_shot: number;
   last_shot: number;
+}
+export interface Recommendation extends ShotRange {
   speech_ratio: number;
   start_score: number | null;
   end_score: number | null;
@@ -70,6 +72,7 @@ export interface Recommendations {
   stale: boolean;
   editable: boolean;
   groups: Recommendation[];
+  actions: ShotRange[];
 }
 
 const path = "/api/v1/clip-lab";
