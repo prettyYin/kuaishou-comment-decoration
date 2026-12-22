@@ -8,6 +8,7 @@
 - [开发者操作与验收](acceptance.md) 说明首次试片、调参、对照和异常处理。
 - [第十一轮镜头检测实验方案](cut-experiment.md) 说明候选算法、偏帧示例和已确认的验收规则。
 - [一条成片的示例标注](example.json) 可用于讨论切点、动作与镜头组，不含真实拍摄数据。
+- [遮瑕液试片分组建议](recommendation-groups.md) 以第 3～4 和 16～29 镜说明同一模特动作组与跨模特推荐段的区别，以及两类替换方式。
 - [界面稿 1](layout-1.png)　[界面稿 2](layout-2.png)　[界面稿 3](layout-3.png)　沿用原站炽红极光主题。人物、字幕、帧号和时长为模拟内容，功能与帧计算以文字设计和独立示例为准。
 - [原站参考页面](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/docs/images/02-materials-ledger.png) 展示侧栏、主题与标签页的现有样式。
 
