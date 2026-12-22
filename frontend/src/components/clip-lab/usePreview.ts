@@ -38,15 +38,29 @@ export function usePreview(source: ClipDetail) {
   }, [source.id, attempt]);
 
   const pause = useCallback(() => {
-    video.current?.pause();
+    const el = video.current;
+    if (el && !el.paused) {
+      el.pause();
+      // React's last animation tick can precede the actual pause by several frames.
+      const { startMs, endMs } = span.current;
+      setFrame(frameAt(source, Math.min(endMs - 0.001, Math.max(startMs, el.currentTime * 1000))));
+    }
     setPlaying(false);
-  }, []);
+  }, [source]);
 
   const seek = useCallback((target: number) => {
     pause();
-    // Only seek the compressed proxy when resuming. While stopped, read an exact source JPEG.
     setFrame(Math.max(0, Math.min(source.frame_count - 1, target)));
   }, [source.frame_count, pause]);
+
+  useEffect(() => {
+    const el = video.current;
+    if (playing || !url || !el || error) return;
+    // The compositor can lag behind the playback clock at pause. Request the
+    // same frame from the local proxy, away from either edge of its PTS interval.
+    const midpoint = (frameTime(source, frame) + frameTime(source, frame + 1)) / 2000;
+    if (frame !== 0 || el.currentTime !== 0) el.currentTime = midpoint;
+  }, [source, frame, playing, url, error]);
 
   const play = useCallback((startMs: number, endMs = source.duration_ms, loop = false) => {
     const el = video.current;

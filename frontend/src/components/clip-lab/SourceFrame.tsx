@@ -74,7 +74,11 @@ export function SourceFrames({ sourceId, children }: { sourceId: number; childre
   return <FrameContext.Provider value={pool}>{children}</FrameContext.Provider>;
 }
 
-export function SourceFrame({ frame, full = false }: { frame: number; full?: boolean }) {
+export function SourceFrame({ frame, mode = "thumbnail" }: {
+  frame: number;
+  mode?: "thumbnail" | "compare" | "overlay";
+}) {
+  const full = mode !== "thumbnail";
   const pool = useContext(FrameContext)!;
   const box = useRef<HTMLSpanElement>(null);
   const [image, setImage] = useState<{ frame: number; url: string | null }>();
@@ -100,6 +104,15 @@ export function SourceFrame({ frame, full = false }: { frame: number; full?: boo
   }, [frame, pool, visible, full]);
 
   const alt = "原片第 " + frame + " 帧";
+  // The video is already paused underneath. Only cover it with a loaded
+  // image for this exact frame, never with an empty or stale placeholder.
+  if (mode === "overlay") {
+    if (image?.frame !== frame) return null;
+    if (!image.url) return <span className="clip-still-error" role="status">原帧读取失败，显示预览画面</span>;
+    return <img key={image.url} className="clip-still" src={image.url} alt={alt} draggable={false}
+      onLoad={e => { e.currentTarget.style.visibility = "visible"; }}
+      onError={() => setImage(current => current === image ? { frame, url: null } : current)} />;
+  }
   return (
     <span ref={box} className="clip-frame">
       {image?.frame === frame

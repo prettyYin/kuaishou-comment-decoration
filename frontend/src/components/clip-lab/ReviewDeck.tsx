@@ -38,7 +38,7 @@ function Monitor({ preview, source, cut }: Pick<DeckProps, "preview" | "source" 
         aria-label={playing ? "暂停预览" : "播放预览"} disabled={!ready}>
         <video ref={video} src={url || undefined} muted={muted} preload="auto" playsInline
           aria-label="预览视频" onError={url ? onError : undefined} />
-        {!playing && !looping && <SourceFrame frame={frame} full />}
+        {!playing && !looping && <SourceFrame frame={frame} mode="overlay" />}
       </button>
       <div className="clip-monitor-tools">
         {!looping && <input type="range" className="clip-slider clip-position" min={0} max={source.frame_count - 1} step={1}
@@ -169,7 +169,7 @@ function CompareFrames({ cut, segments, preview, onInspect, moveCut, deleteCut, 
                 <h2>{i === 0 ? "前一镜尾帧" : "下一镜首帧"}</h2>
                 <span className="clip-badge badge-slate">{String(frame).padStart(3, "0")}</span>
               </div>
-              <SourceFrame frame={frame} full />
+              <SourceFrame frame={frame} mode="compare" />
             </GlassCard>
           ))}
         </div>

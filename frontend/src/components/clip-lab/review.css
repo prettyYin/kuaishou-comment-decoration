@@ -40,7 +40,9 @@
 .clip-monitor, .clip-pair-item { display: flex; flex-direction: column; overflow: hidden }
 .clip-screen { display: block; width: 100%; position: relative; flex: 1; min-height: 0; background-color: var(--clip-monitor-bg) }
 .clip-monitor .clip-screen:disabled { opacity: 1 }
-.clip-screen video, .clip-screen .clip-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.clip-screen video, .clip-screen .clip-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.clip-still { visibility: hidden }
+.clip-still-error { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); padding: 4px 8px; white-space: nowrap; font-size: 12px; border-radius: 6px; background: #000a; color: #fff }
 .clip-frame {
   display: flex;
   align-items: center;
