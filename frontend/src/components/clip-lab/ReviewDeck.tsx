@@ -4,10 +4,11 @@ import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
 import { frameTime, timecode, type Segment } from "./reviewClock";
 import { SourceFrame } from "./SourceFrame";
+import { OriginalLibrary } from "./OriginalLibrary";
 import { CleanMonitor } from "./CleanMonitor";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
-import { foldTitle, groupName, shotRange, type GroupState } from "./RecommendationList";
+import { foldTitle, groupName, shotRange, typeTint, type GroupState } from "./RecommendationList";
 import { ShotScript, useShotScript } from "./ScriptPanel";
 import { useSoundtrack, type Soundtrack } from "./useSoundtrack";
 
@@ -137,11 +138,13 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
         <h2>镜头列表 <span>{state.track.length}</span></h2>
         {script.hasSpeech && <span className="clip-script-heading">口播稿</span>}
         <span className="clip-format">{source.width} × {source.height} · {Number(source.fps.toFixed(2))} fps</span>
+        {(state.visibleGroups.length > 0 || !!state.data?.one_takes.length) &&
+          <OriginalLibrary source={source} preview={preview} blocked={state.blocked} />}
         {script.controls}
       </div>
       {script.tools}
       <div ref={list} className="clip-shot-scroll">
-        {state.rows.map(({ start, end, length, excluded, group, header, shot }, i) => {
+        {state.rows.map(({ start, end, length, excluded, group, header, shot, oneTake, depth }, i) => {
           const current = i === active;
           const startMs = frameTime(source, start);
           const endMs = frameTime(source, end);
@@ -154,7 +157,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
           const playLabel = (playing ? "暂停" : "播放") + title;
           return (
             <div className={"clip-shot" + (header ? " clip-group-row" : group ? " clip-child-shot" : "")}
-              key={header ? group?.key : start} data-active={current} style={group?.tint}>
+              key={header ? group?.key : start} data-active={current} data-depth={depth} style={oneTake ? typeTint.one_take : group?.tint}>
               <button type="button" className="clip-shot-info" onClick={select}
                 aria-expanded={header ? group?.expanded : undefined} aria-label={action + title} aria-current={current}>
                 <span className="clip-shot-no" style={{ width: numberWidth }}>{number}</span>
@@ -169,6 +172,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
                     aria-expanded={header ? group?.expanded : undefined}>
                     <span className="tabular-nums">{timecode(startMs)} – {timecode(endMs)}</span>
                     {recommendation && <span className="clip-badge clip-group-tag">{groupName}</span>}
+                    {oneTake && <span className="clip-badge clip-group-tag">一镜到底</span>}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
                     {header && <ChevronRight size={15} className="clip-group-chevron" />}
                   </button>

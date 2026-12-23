@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import database
 from app.config import settings
 from app.models import ClipJob, ClipRevision, ClipSource, utcnow_naive
+from app.services import clip_originals
 from app.services.clip_actions import material_groups
 from app.services.clip_groups import MIN_SECONDS
 from app.services.clip_lab_storage import media_path, purge_abandoned_uploads, read_times
@@ -29,7 +30,7 @@ from app.services.clip_thumbnails import ensure_thumbnails
 
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=45)
-SUPPORTED_JOBS = ("analyze", "export", "recommend", "script", "mediakit")
+SUPPORTED_JOBS = ("analyze", "export", "recommend", "script", "mediakit", "originals")
 
 
 def _auto_group(db, source: ClipSource, revision: ClipRevision) -> None:
@@ -187,7 +188,16 @@ def _execute(job_id: int, attempt: int) -> dict:
         if source is None:
             raise ValueError("找不到该成片")
         revision = db.get(ClipRevision, job.revision_id) if job.revision_id else None
+        if job.kind == "mediakit" and revision and not job.result.get("task_id"):
+            keep = clip_originals.ranges(db, source, revision)
+            shot = job.result["shot"]
+            if (any(s.first_shot <= shot <= s.last_shot for s in keep) if shot else
+                    job.result.get("protected", []) != [[s.start_frame, s.end_frame] for s in keep]):
+                raise ValueError("原片保留范围已变化，未上传视频")
         db.expunge_all()
+
+    if job.kind == "originals":
+        return clip_originals.publish(source, revision, job.result, progress)
 
     if job.kind == "mediakit":
         from app.services.clip_volcengine import output_directory, process
@@ -272,6 +282,13 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             # Uploads to MediaKit require an explicit request for a specific scope.
         else:
             job.result = result
+            if job.kind == "recommend":
+                source = db.get(ClipSource, job.source_id)
+                if source and source.deleted_at is None:
+                    current = db.scalar(select(ClipRevision).where(
+                        ClipRevision.source_id == source.id, ClipRevision.version == source.version,
+                    ))
+                    clip_originals.enqueue(db, source, current)
         db.commit()
         # Index every new source, including silent ones. Later speech boundaries
         # and edited cuts are applied when the review page requests the groups.
@@ -325,6 +342,8 @@ def main() -> None:
     logger.info("启动本机视频处理进程")
     backfill_groups()
     backfill_scripts()
+    with database.SessionLocal.begin() as db:
+        clip_originals.backfill(db)
     thumbnails = _thumbnail_backlog()
     while not stopping.is_set():
         try:

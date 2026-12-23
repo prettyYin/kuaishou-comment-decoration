@@ -11,6 +11,10 @@ import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
 export const groupName = "KOL/KOC推荐";
+export const typeTint = {
+  kol: { "--group-tint": "hsl(169 79% 47%)" } as CSSProperties,
+  one_take: { "--group-tint": "hsl(255 94% 71%)" } as CSSProperties,
+};
 export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
@@ -19,19 +23,22 @@ type DisplayGroup = Recommendation & Fold;
 export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "kol" ? " · " + groupName : "");
 interface DisplayRow extends Segment {
   shot: number;
+  depth: number;
+  oneTake?: boolean;
   group?: Fold;
   header?: boolean;
 }
 
-function displayRows(segments: Segment[], groups: Fold[], actions: Fold[]) {
+function displayRows(segments: Segment[], groups: Fold[], actions: Fold[], takes: ShotRange[]) {
+  const oneTakes = new Map(takes.map(t => [t.start_frame, t.end_frame]));
   const parents = new Map(groups.map((g) => [g.first_shot, g]));
   const children = new Map(actions.map((g) => [g.first_shot, g]));
   const rows: DisplayRow[] = [];
   const folds: Fold[] = [];
-  function header(g: Fold) {
+  function header(g: Fold, depth = 0) {
     folds.push(g);
     rows.push({ start: g.start_frame, end: g.end_frame, length: g.end_frame - g.start_frame,
-      excluded: false, shot: g.first_shot, group: g, header: true });
+      excluded: false, shot: g.first_shot, group: g, header: true, depth });
   }
   let parent: Fold | undefined;
   let action: Fold | undefined;
@@ -48,9 +55,10 @@ function displayRows(segments: Segment[], groups: Fold[], actions: Fold[]) {
           ? undefined : { ...action, tint: parent.tint };
       }
     }
-    if (action?.first_shot === shot) header(action);
+    if (action?.first_shot === shot) header(action, parent ? 1 : 0);
     if (action && !action.expanded) return;
-    rows.push({ ...s, shot, group: action ?? parent });
+    rows.push({ ...s, shot, group: action ?? parent, depth: Number(!!parent) + Number(!!action),
+      oneTake: oneTakes.get(s.start) === s.end });
   });
   return { rows, folds, track: rows.filter((r) => !r.header || !r.group?.expanded) };
 }
@@ -100,12 +108,11 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
   const { groups, visibleGroups, actions, rows, folds, track } = useMemo(() => {
     const indices = new Map(segments.map((s, i) => [s.start, i]));
     indices.set(segments[segments.length - 1].end, segments.length);
-    const groups: DisplayGroup[] = (data?.groups ?? []).flatMap((g, i) => {
+    const groups: DisplayGroup[] = (data?.groups ?? []).flatMap((g) => {
       const first = indices.get(g.start_frame);
       const last = indices.get(g.end_frame);
       if (first === undefined || last === undefined) return [];
-      const hue = [169, 29, 218, 333, 100][i] ?? (i * 137.508) % 360;
-      const tint = { "--group-tint": "hsl(" + hue + " 79% 47%)" } as CSSProperties;
+      const tint = typeTint.kol;
       const key = "kol-" + g.start_frame + "-" + g.end_frame;
       return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "kol", expanded: expanded.includes(key) }];
     });
@@ -121,14 +128,16 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
       const tint = { "--group-tint": "var(--accent-1)" } as CSSProperties;
       return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "action", expanded: expanded.includes(key) }];
     });
-    return { groups, visibleGroups, actions, ...displayRows(segments, visibleGroups, actions) };
+    return { groups, visibleGroups, actions, ...displayRows(segments, visibleGroups, actions, data?.version === version ? data.one_takes ?? [] : []) };
   }, [segments, data, expanded, version, cuts]);
   return {
     data, groups, visibleGroups, actions, rows, folds, track, toggle, running, error, pending, blocked,
-    canLabel: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE) && data.status !== "disabled",
+    canLabel: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE),
     editable: data?.editable && can(PERMS.CLIP_LAB_ANNOTATE) && !blocked && !pending && !running,
     refresh: () => setGeneration((v) => v + 1),
     regroup: () => submit(() => clipApi.regroup(id, version)),
+    markTake: (start: number, end: number, enabled: boolean) =>
+      submit(() => clipApi.oneTake(id, version, start, end, enabled)),
     label: (g: Recommendation, category: GroupCategory | null, person: string) =>
       submit(() => clipApi.labelGroup(id, version, g, category, person)),
   };
@@ -160,6 +169,11 @@ export function GroupLabels({ state, preview, source }: {
   const [open, setOpen] = useState(false);
   if (!state.canLabel) return null;
   const { data, error, groups, running, blocked } = state;
+  const shot = source.cuts.filter(c => c <= preview.frame).length + 1;
+  const first = source.cuts[shot - 2] ?? 0;
+  const stop = source.cuts[shot - 1] ?? source.frame_count;
+  const isTake = data?.one_takes?.some(t => t.start_frame === first && t.end_frame === stop);
+  const inGroup = state.visibleGroups.some(g => shot >= g.first_shot && shot <= g.last_shot);
   const message = blocked ? "切点保存后更新分组" : error || (!data ? "正在读取分组" :
     data.status === "queued" ? "已加入本地分析队列" :
     running ? "本地声纹与口播分析中 · " + data.progress + "%" :
@@ -173,6 +187,14 @@ export function GroupLabels({ state, preview, source }: {
     {message && <div role="status" className="clip-group-message">
       {running && <LoaderCircle size={15} className="animate-spin" />}{message}
       {error && <button type="button" className="clip-link" onClick={state.refresh}>重新读取</button>}
+    </div>}
+    {!blocked && !inGroup && <div className="flex items-center gap-2 px-4 py-2 text-sm" style={typeTint.one_take}>
+      <span>当前第 {shot} 镜</span>
+      {isTake && <span className="clip-badge clip-group-tag">一镜到底</span>}
+      <button type="button" className="clip-link ml-auto" disabled={!state.editable}
+        onClick={() => void state.markTake(first, stop, !isTake)}>
+        {isTake ? "取消一镜到底标注" : "标为一镜到底"}
+      </button>
     </div>}
     {groups.map((g) => {
       const start = frameTime(source, g.start_frame);
@@ -227,7 +249,7 @@ export function GroupLabels({ state, preview, source }: {
         </details>
       </article>;
     })}
-    {state.editable && !error && <div className="px-4 py-2">
+    {state.editable && !error && data?.status !== "disabled" && data?.status !== "skipped" && <div className="px-4 py-2">
       <button type="button" className="clip-link" onClick={state.regroup}>
         <RefreshCw size={13} />{data?.status === "missing" ? "分析分组" : "按当前切点重新分析"}
       </button>

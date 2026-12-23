@@ -214,7 +214,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
             {problem ? "未保存" : saving ? "保存中" : dirty ? "保存草稿" : confirmed ? "已确认" : "草稿已保存"}
           </button>
         </div>
-        {cut == null && <GroupLabels state={recommendations} preview={preview} source={source} />}
+        {cut == null && <GroupLabels state={recommendations} preview={preview} source={saved} />}
         <button type="button" className="clip-button theme-btn-primary" onClick={() => void save(true)}
           disabled={confirmed || committing || conflict} title="保存并确认当前切点">
           {confirmed ? <CheckCircle2 size={16} /> : <Save size={16} />}{confirmed ? "标注已确认" : "保存标注"}

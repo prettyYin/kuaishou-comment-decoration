@@ -302,8 +302,11 @@ def test_local_clean_renderer_vfr(ffmpeg, tmp_path):
     assert abs(frame[0:20].mean() - 128) < 5
 
 
-@pytest.mark.parametrize("shot", [2, None])
-def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
+@pytest.mark.parametrize(("shot", "protected"), [
+    (2, []), (None, []), (None, [[36, 84]]), (None, [[0, 36], [84, 180]]),
+    (None, [[36, 84], [84, 180]]),
+])
+def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot, protected):
     """Only the HTTP boundary is simulated. Encode, timestamps, audio and ZIP are real."""
     from types import SimpleNamespace
     from zipfile import ZipFile
@@ -319,6 +322,7 @@ def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
     rev = SimpleNamespace(version=1, cuts=[36, 84])
     monkeypatch.setattr(volc, "_key", lambda db, name: "test" if name == "mediakit" else None)
     expected = colors[36:84] if shot else colors
+    uploaded = [c for n, c in enumerate(expected) if not any(a <= n < b for a, b in protected)]
     checkpoints, files = [], []
 
     def call(key, url, body=None):
@@ -332,12 +336,12 @@ def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
             return {"task_id": "task"}
         assert url == volc.MEDIA + "/tasks/task" and body is None
         return {"status": "completed", "created_at": 100, "finished_at": 111,
-                "result": {"video_url": "https://result.volcvod.com/fixture", "duration": len(expected)/30}}
+                "result": {"video_url": "https://result.volcvod.com/fixture", "duration": len(uploaded)/30}}
 
     def transfer(url, path, *, upload_headers=None):
         if upload_headers is not None:
             assert not engine._index(path)["has_audio"]
-            assert _decoded_colors(ffmpeg, path) == expected
+            assert _decoded_colors(ffmpeg, path) == uploaded
             files.append(path.read_bytes())
         else:
             assert checkpoints[-1]["task_id"] == "task"
@@ -345,13 +349,16 @@ def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
 
     monkeypatch.setattr(volc, "_call", call)
     monkeypatch.setattr(volc, "transfer", transfer)
-    result = volc.process(model, rev, {"token": "token", "shot": shot}, lambda _: None, checkpoints.append)
+    result = volc.process(model, rev, {"token": "token", "shot": shot, "protected": protected},
+                          lambda _: None, checkpoints.append)
+    assert result["protected"] == checkpoints[0]["protected"] == protected
     target = tmp_path / result["root"]
     assert result["shot"] == shot and len(files) == 1
     assert result["timing"]["cloud_s"] == 11 and result["timing"]["total_s"] > 0
-    assert result["timing"]["duration_s"] == len(expected)/30
+    assert result["timing"]["duration_s"] == len(uploaded)/30
     assert "volcvod" not in str(result)
     assert _decoded_colors(ffmpeg, target / "clean.mp4") == expected
+    assert engine._index(target / "clean.mp4")["duration_ms"] == round(len(expected) * 1000 / 30)
     audio = _audio(ffmpeg, target / "clean.mp4")
     assert abs(len(audio) - len(expected)*1600) < 1024 and audio.std() > 1000
     if shot:
@@ -361,3 +368,7 @@ def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
             data = json.loads(archive.read("manifest.json"))
             assert data["engine"] == volc.ENGINE and data["cuts"] == rev.cuts
             assert len(data["segments"]) == 3
+            assert data["protected"] == protected
+            assert [s["keep_original"] for s in data["segments"]] == [
+                any(a <= frame < b for a, b in protected) for frame in [0, 36, 84]
+            ]

@@ -89,6 +89,7 @@ export interface CloudJob extends ClipExport {
   blocked: boolean;
 }
 export interface CleanJob {
+  originals: OriginalRange[];
   version: number;
   configured: boolean;
   jobs: CloudJob[];
@@ -100,6 +101,18 @@ export interface ShotRange {
   end_frame: number;
   first_shot: number;
   last_shot: number;
+}
+export interface OriginalRange extends ShotRange {
+  kind: "one_take" | "kol";
+}
+export interface OriginalItem extends OriginalRange {
+  source_id: number;
+  version: number;
+  original_name: string;
+  has_audio: boolean;
+  duration_ms: number;
+  ready: boolean;
+  replace_scope: "whole";
 }
 export interface Recommendation extends ShotRange {
   speech_ratio: number;
@@ -122,6 +135,7 @@ export interface Recommendations {
   message: string | null;
   stale: boolean;
   editable: boolean;
+  one_takes: ShotRange[];
   groups: Recommendation[];
   actions: ShotRange[];
 }
@@ -157,10 +171,26 @@ export const clipApi = {
     api.patch<ClipScript>(source(id) + "/script", { job_id: script.job_id, revision: script.revision, index, text }),
   scriptTrack: (id: number, track: Exclude<AudioTrack, "original">, signal: AbortSignal) =>
     binary(source(id) + "/script/tracks/" + track, signal),
+  originals: (id: number, signal: AbortSignal) =>
+    apiRequest<OriginalItem[]>(source(id) + "/originals", { signal }),
+  original: (item: OriginalItem, signal: AbortSignal) =>
+    binary(source(item.source_id) + "/originals/" + [item.version, item.start_frame, item.end_frame].join("/"), signal),
+  replaceOriginal: (target: OriginalItem, candidate: OriginalItem) =>
+    apiRequest<Blob>(source(target.source_id) + "/originals/replace", {
+      method: "POST", binary: true, body: {
+        version: target.version, start_frame: target.start_frame, end_frame: target.end_frame,
+        candidate_id: candidate.source_id, candidate_version: candidate.version,
+        candidate_start: candidate.start_frame, candidate_end: candidate.end_frame,
+      },
+    }),
   groups: (id: number, signal?: AbortSignal) =>
     apiRequest<Recommendations>(source(id) + "/recommendations", { signal }),
   regroup: (id: number, version: number) =>
     api.post<Recommendations>(source(id) + "/recommendations", { version }),
+  oneTake: (id: number, version: number, start: number, end: number, enabled: boolean) =>
+    api.patch<Recommendations>(source(id) + "/one-take", {
+      version, start_frame: start, end_frame: end, enabled,
+    }),
   labelGroup: (id: number, version: number, group: Recommendation, category: GroupCategory | null, person: string) =>
     api.patch<Recommendations>(source(id) + "/recommendations/label", {
       version, start_frame: group.start_frame, end_frame: group.end_frame, category, person,

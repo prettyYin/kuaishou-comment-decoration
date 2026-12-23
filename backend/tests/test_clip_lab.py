@@ -224,7 +224,7 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(url, headers=op).json()["total"] == 0
     assert client.get(url, headers=op, params=product).status_code == 403
     for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations", "/thumbnails", "/thumbnails/0",
-                 "/script", "/script/tracks/vocals"):
+                 "/script", "/script/tracks/vocals", "/originals", "/originals/1/0/10"):
         assert client.get(f"{url}/{sid}{tail}", headers=op).status_code == 404
     for tail in ("", "/download"):
         assert client.get(f"{BASE}/exports/{job_id}{tail}", headers=op).status_code == 404
@@ -238,6 +238,10 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     role.permissions = [p for p in role.permissions if p.code == "clip_lab:read"]
     db_session.commit()
     assert client.get(f"{BASE}/exports/{job_id}/download", headers=op).status_code == 403
+    assert client.get(f"{url}/{sid}/originals/1/0/10", headers=op).status_code == 403
+    assert client.patch(f"{url}/{sid}/one-take", headers=op, json={
+        "version": 1, "start_frame": 0, "end_frame": 10, "enabled": True,
+    }).status_code == 403
     assert client.patch(f"{url}/{sid}/cuts", headers=op, json={
         "version": 1, "confirm": True, "cuts": []}).status_code == 403
     db_session.get(ClipSource, sid).deleted_at = utcnow_naive()
@@ -394,10 +398,18 @@ def test_recommendation_jobs_labels_and_revisions(client, super_admin_headers, p
     assert client.get(url, headers=h).json()["status"] == "queued"
     clip_worker.backfill_groups()
     assert client.post(url, headers=h, json={"version": 1}).json()["status"] == "queued"
+    assert clip_worker.process_one()
+    monkeypatch.setattr(clip_worker.clip_originals, "publish", lambda s, r, snapshot, progress: snapshot)
     assert clip_worker.process_one() and not clip_worker.process_one()
     result = client.get(url, headers=h).json()["groups"][0]
     assert result["category"] is None and "signature" not in result and not result["matches"]
     label = {"version": 1, "start_frame": 0, "end_frame": 30, "category": "creator", "person": "甲"}
+    assert client.get(base + "/originals", headers=h).json()[0]["kind"] == "kol"
+    assert client.patch(base + "/one-take", headers=h, json={
+        "version": 1, "start_frame": 0, "end_frame": 10, "enabled": True,
+    }).status_code == 409
+    assert client.patch(url + "/label", headers=h, json={**label, "category": "exclude"}).is_success
+    assert client.get(base + "/originals", headers=h).json() == []
     response = client.patch(url + "/label", headers=h, json=label)
     assert response.json()["groups"][0]["category"] == "creator"
     assert client.patch(url + "/label", headers=h, json={**label, "end_frame": 22}).status_code == 409
@@ -407,8 +419,12 @@ def test_recommendation_jobs_labels_and_revisions(client, super_admin_headers, p
     changed = client.get(url, headers=h).json()
     assert changed["stale"] and changed["groups"][0]["last_shot"] == 3
     assert changed["groups"][0]["person"] == "甲"
+    assert client.get(base + "/originals", headers=h).json()[0]["last_shot"] == 3
+    while clip_worker.process_one():
+        pass
     other = upload(client, h, product, b"other")["source_id"]
     assert clip_worker.process_one() and clip_worker.process_one()
+    assert clip_worker.process_one()
     assert client.get(url, headers=h).json()["groups"][0]["matches"][0]["source_id"] == other
     db_session.get(ClipSource, other).deleted_at = utcnow_naive()
     db_session.commit()
@@ -500,6 +516,93 @@ def mock_volc(monkeypatch):
     return calls
 
 
+def test_originals_follow_exact_frames_and_protect_cloud_uploads(
+        client, super_admin_headers, product, db_session, fake_engine, mock_volc, monkeypatch):
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    assert clip_worker.process_one()
+    base = f"{BASE}/sources/{sid}"
+    label = {"version": 1, "start_frame": 22, "end_frame": 30, "enabled": True}
+    assert not client.get(base + "/recommendations", headers=h).json()["one_takes"]
+    assert client.patch(base + "/one-take", headers=h, json={**label, "start_frame": 10}).status_code == 409
+    result = client.patch(base + "/one-take", headers=h, json=label).json()
+    assert result["one_takes"] == [dict(first_shot=4, last_shot=4, start_frame=22, end_frame=30)]
+    assert client.patch(base + "/one-take", headers=h, json=label).is_success
+    jobs = db_session.scalars(select(ClipJob).filter_by(source_id=sid, kind="originals")).all()
+    assert len(jobs) == 1 and jobs[0].result["keep_original"]
+    assert not client.get(base + "/originals", headers=h).json()[0]["ready"]
+    assert client.put(BASE + "/volcengine/keys/mediakit", headers=h, json={"key": "demo-media-key"}).is_success
+    body = {"version": 1, "shot": 4, "consent": "upload-to-mediakit"}
+    assert client.post(base + "/clean", headers=h, json=body).status_code == 409
+    cloud = client.post(base + "/clean", headers=h, json={**body, "shot": None}).json()
+    assert db_session.get(ClipJob, cloud["id"]).result["protected"] == [[22, 30]]
+    for version, cuts, expected in [(1, [12, 22], [3]), (2, [12, 22, 27], []), (3, [12, 22], [3])]:
+        assert client.patch(base + "/cuts", headers=h, json={
+            "version": version, "cuts": cuts, "confirm": True,
+        }).is_success
+        assert [s["first_shot"] for s in client.get(base + "/originals", headers=h).json()] == expected
+    assert client.patch(base + "/one-take", headers=h, json=label).status_code == 409
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
+    assert client.patch(base + "/one-take", headers=h, json={**label, "version": 4}).status_code == 403
+
+
+def test_whole_segment_library_and_replacement_export(client, super_admin_headers, product, tmp_path):
+    try:
+        ffmpeg = clip_engine._tool("ffmpeg")
+        clip_engine._tool("ffprobe")
+    except clip_engine.ClipEngineError:
+        pytest.skip("Requires FFmpeg and FFprobe")
+    h = super_admin_headers
+    sources = []
+    for i, (color, tone, cuts) in enumerate([("red", 400, [15, 45]), ("blue", 1000, [15, 30])]):
+        movie = tmp_path / f"source-{i}.mp4"
+        subprocess.run([
+            ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color={color}:size=64x96:r=30:d=2",
+            "-f", "lavfi", "-i", f"sine=frequency={tone}:duration=2", "-c:a", "aac",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(movie),
+        ], check=True, timeout=30)
+        sid = upload(client, h, product, movie.read_bytes())["source_id"]
+        sources.append(sid)
+        assert clip_worker.process_one()
+        url = f"{BASE}/sources/{sid}"
+        assert client.patch(url + "/cuts", headers=h, json={"version": 1, "cuts": cuts, "confirm": True}).is_success
+        assert client.patch(url + "/one-take", headers=h, json={
+            "version": 2, "start_frame": cuts[0], "end_frame": cuts[1], "enabled": True,
+        }).is_success
+        assert clip_worker.process_one()
+    url = f"{BASE}/sources/{sources[0]}/originals"
+    assets = client.get(url, headers=h).json()
+    assert len(assets) == 2 and all(s["ready"] and s["replace_scope"] == "whole" for s in assets)
+    assert client.get(url + "/2/0/45", headers=h).status_code == 404
+    assert client.get(url + "/1/15/45", headers=h).status_code == 409
+    original = tmp_path / "original.mp4"
+    original.write_bytes(client.get(url + "/2/15/45", headers=h).content)
+    info = clip_engine._index(original)
+    assert info["has_audio"] and info["frame_count"] == 30
+    body = dict(version=2, start_frame=15, end_frame=45, candidate_id=sources[1],
+                candidate_version=2, candidate_start=15, candidate_end=30)
+    assert client.post(url + "/replace", headers=h, json={**body, "candidate_end": 31}).status_code == 404
+    response = client.post(url + "/replace", headers=h, json=body)
+    assert response.is_success and response.headers["content-type"] == "video/mp4"
+    result = tmp_path / "result.mp4"
+    result.write_bytes(response.content)
+    info = clip_engine._index(result)
+    assert info["has_audio"] and info["frame_count"] == 45 and info["duration_ms"] == 1500
+    pixels = subprocess.check_output([
+        ffmpeg, "-v", "error", "-i", str(result), "-vf", "scale=1:1", "-an", "-pix_fmt", "rgb24",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+    ], timeout=30)
+    assert [r > 180 for r in pixels[::3]] == [True]*15 + [False]*15 + [True]*15
+    assert [b > 180 for b in pixels[2::3]] == [False]*15 + [True]*15 + [False]*15
+    import numpy as np
+    audio = np.frombuffer(subprocess.check_output([
+        ffmpeg, "-v", "error", "-i", str(result), "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1",
+    ], timeout=30), dtype="<i2")
+    for n, hz in enumerate((400, 1000, 400)):
+        assert abs(np.argmax(abs(np.fft.rfft(audio[n*24000:(n+1)*24000]))) * 2 - hz) < 3
+    assert client.get(url + "/2/15/45", headers=h).content == original.read_bytes()
+
+
 def test_cloud_credentials_stay_on_official_api_and_errors_hide_secrets(monkeypatch, tmp_path):
     from app.services import clip_volcengine as volc
 
@@ -564,7 +667,7 @@ def test_cloud_consent_scope_recovery_and_download(client, super_admin_headers, 
         return client.post(status, headers=h, json={**body, **options})
 
     assert not clip_worker.process_one()
-    assert client.get(status, headers=h).json() == {"version": 1, "configured": False, "jobs": [], "trial": None}
+    assert client.get(status, headers=h).json() == {"version": 1, "configured": False, "jobs": [], "trial": None, "originals": []}
     assert start().status_code == 409
     assert client.put(BASE + "/volcengine/keys/mediakit", headers=h, json={"key": "demo-media-key"}).status_code == 200
     assert client.post(status, headers=h, json={"version": 1}).status_code == 422

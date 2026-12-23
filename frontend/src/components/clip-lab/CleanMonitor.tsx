@@ -186,6 +186,11 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
   const blocked = current?.blocked || jobs.some(j => j.blocked && j.shot == null);
   const startMs = scope ? frameTime(source, source.cuts[scope-2] ?? 0) : 0;
   const endMs = scope ? frameTime(source, source.cuts[scope-1] ?? source.frame_count) : source.duration_ms;
+  const originals = job?.originals ?? [];
+  const retained = originals.find(s => scope != null && s.first_shot <= scope && scope <= s.last_shot);
+  const keptMs = scope ? 0 : originals.reduce((ms, s) =>
+    ms + frameTime(source, s.end_frame) - frameTime(source, s.start_frame), 0);
+  const uploadSeconds = Math.max(0, (endMs - startMs - keptMs) / 1000);
   const failed = useCallback(() => {
     setShowFull(false);
     showToast("火山引擎预览加载失败，请重试", "error");
@@ -225,22 +230,27 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
             {[shot, null].map(n => <button key={n ?? "full"} type="button" aria-pressed={scope === n}
               className={"flex-1 rounded-xl p-3 " + (scope === n ? "theme-btn-primary" : "theme-btn-secondary")}
               disabled={pending} onClick={() => setWhole(n == null)}>
-              {n ? "当前第 " + n + " 镜" : "整片"}</button>)}
+              {n ? "当前第 " + n + " 镜" : originals.length ? "整片 · 仅普通镜头" : "整片"}</button>)}
           </div>
+          {unsaved ? <p>请先保存切点，再提交去字幕任务。</p>
+            : retained || uploadSeconds < 0.0001 ? <p className="text-sm theme-text-muted">
+              {retained ? (retained.kind === "kol" ? "KOL/KOC推荐" : "一镜到底") : "全部镜头"}保留原字幕和原声，无需上传去字幕。
+            </p> : <>
           <p className="text-xs theme-text-muted leading-5">
-            {timecode(startMs)} – {timecode(endMs)}　共 {((endMs-startMs)/1000).toFixed(2)} 秒。
-            仅上传所选范围的静音视频，原声留在本机，完成后合回。检测画面高度 50% 至 92% 的字幕，保留底部 8%。
+            {timecode(startMs)} – {timecode(endMs)}　{keptMs > 0 && "跳过一镜到底和 KOL/KOC 推荐，"}
+            仅上传 {uploadSeconds.toFixed(2)} 秒静音画面，原声留在本机，完成后合回。检测画面高度 50% 至 92% 的字幕，保留底部 8%。
           </p>
-          {unsaved ? <p>请先保存切点，再提交去字幕任务。</p> : !job.configured
+          {!job.configured
             ? <p>{admin ? <button type="button" className="theme-text-accent underline" onClick={openSettings}>
               配置 AI MediaKit 密钥</button> : "请联系管理员配置 AI MediaKit 密钥。"}</p>
             : blocked ? <p className="text-xs theme-text-muted">原任务需要核对，已暂停提交，避免重复计费。</p>
             : (!current || current.status === "failed") && <div className="flex flex-wrap items-center gap-2 justify-between">
               <span className="text-xs theme-text-muted">{current?.resume ? "继续查询已提交的任务。"
-                : "本次擦除" + estimatedCost((endMs-startMs)/1000)}</span>
+                : "本次擦除" + estimatedCost(uploadSeconds)}</span>
               <button type="button" disabled={pending || !!error} className="theme-btn-primary px-4 py-2 rounded-xl disabled:opacity-50"
                 onClick={() => void start(scope)}>{pending ? "提交中…" : current?.resume ? "继续查询" : "确认上传并去字幕"}</button>
             </div>}
+          </>}
         </>}
         {error && <button className="text-rose-500" type="button" onClick={retry}>{error} · 重试</button>}
         {!!jobs.length && <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">

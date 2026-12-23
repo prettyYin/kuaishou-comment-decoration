@@ -151,7 +151,7 @@ def _verify(path, count, sound):
 
 
 def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
-            version: int, cuts: list[int], progress, *, engine: str = ENGINE) -> dict:
+            version: int, cuts: list[int], progress, *, engine: str = ENGINE, protected=()) -> dict:
     """Split at forced IDRs losslessly. Keep even a single-frame shot."""
     info = _load_index(work)
     pts = info["frame_pts"] + [info["end_pts"]]
@@ -196,13 +196,13 @@ def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
             segments.append({
                 "index": n, "start_frame": start, "end_frame": end,
                 "start_ms": times[start], "end_ms": times[end], "file": filename,
-                "excluded": False,
+                "excluded": False, "keep_original": any(a <= start and end <= b for a, b in protected),
             })
             progress(90 + n*8//(len(cuts)+1))
     manifest = {
         "original_name": name, "source_id": source_id, "version": version, "engine": engine,
         "range_convention": "[start_frame, end_frame)", "frame_origin": 0,
-        "has_audio": info["has_audio"], "cuts": cuts, "segments": segments,
+        "has_audio": info["has_audio"], "cuts": cuts, "segments": segments, "protected": protected,
     }
     path = dest / "manifest.json"
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

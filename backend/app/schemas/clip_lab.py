@@ -153,7 +153,44 @@ class ClipCloudJob(ClipExportOut):
     blocked: bool = False
 
 
+class ClipShotRange(BaseModel):
+    start_frame: int
+    end_frame: int
+    first_shot: int
+    last_shot: int
+
+
+class ClipOriginal(ClipShotRange):
+    kind: Literal["one_take", "kol"]
+
+
+class ClipOriginalItem(ClipOriginal):
+    source_id: int
+    version: int
+    original_name: str
+    has_audio: bool
+    duration_ms: int
+    ready: bool
+    replace_scope: Literal["whole"] = "whole"
+
+
+class ClipReplacementIn(ClipExportIn):
+    start_frame: StrictInt = Field(ge=0)
+    end_frame: StrictInt = Field(gt=0)
+    candidate_id: StrictInt = Field(gt=0)
+    candidate_version: StrictInt = Field(gt=0)
+    candidate_start: StrictInt = Field(ge=0)
+    candidate_end: StrictInt = Field(gt=0)
+
+
+class ClipOneTakeIn(ClipExportIn):
+    start_frame: StrictInt = Field(ge=0)
+    end_frame: StrictInt = Field(gt=0)
+    enabled: bool
+
+
 class ClipCleanOut(BaseModel):
+    originals: list[ClipOriginal] = Field(default_factory=list)
     version: int
     configured: bool
     jobs: list[ClipCloudJob]
@@ -211,13 +248,6 @@ class ClipGroupMatch(BaseModel):
     last_shot: int
 
 
-class ClipShotRange(BaseModel):
-    start_frame: int
-    end_frame: int
-    first_shot: int
-    last_shot: int
-
-
 class ClipGroupOut(ClipShotRange):
     speech_ratio: float
     start_score: float | None
@@ -241,4 +271,5 @@ class ClipGroupsOut(BaseModel):
     stale: bool = False
     editable: bool = False
     groups: list[ClipGroupOut] = Field(default_factory=list)
+    one_takes: list[ClipShotRange] = Field(default_factory=list)
     actions: list[ClipShotRange] = Field(default_factory=list)

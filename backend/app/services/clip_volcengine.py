@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import time
+from typing import NamedTuple
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -224,15 +225,61 @@ def _receive(key, task, path):
     raise CloudError("云端仍在处理，可以继续查询原任务")
 
 
-def _package(source, revision, work, info, first, end, shot, received, dest, progress):
+class _ProtectedPlan(NamedTuple):
+    intervals: list[list[int]]
+    select: str
+    remove: str
+    insert: str
+    clock: list[float]
+
+
+def _protected_plan(info, cuts, protected):
+    """Map between the source clock and an upload containing ordinary frames only."""
+    bounds = {0, *cuts, info["frame_count"]}
+    pts = [*info["frame_pts"], info["end_pts"]]
+    tb = Fraction(*info["time_base"])
+    select, remove, insert, clock = [], [], [], []
+    last = skipped = 0
+    for start, stop in protected:
+        if start not in bounds or stop not in bounds or not last <= start < stop:
+            raise CloudError("原片保留范围与切点不匹配，未上传")
+        clock.extend(float((p - pts[0] - skipped) * tb * 1000) for p in pts[last:start])
+        length = pts[stop] - pts[start]
+        select.append(f"between(n,{start},{stop-1})")
+        remove.append(f"-{length}*gte(PTS-STARTPTS,{pts[stop]-pts[0]})")
+        insert.append(f"+{length}*gte(N,{len(clock)})")
+        last, skipped = stop, skipped + length
+    clock.extend(float((p - pts[0] - skipped) * tb * 1000) for p in pts[last:-1])
+    if not clock:
+        raise CloudError("全部镜头都保留原片，无需上传")
+    return _ProtectedPlan(protected, "+".join(select), "".join(remove), "".join(insert), clock)
+
+
+def _ordinary_upload(original, info, plan, muted):
+    tb = str(Fraction(*info["time_base"]))
+    _run([_tool("ffmpeg"), "-nostdin", "-v", "error", "-filter_threads", "1",
+          *_INPUT_OPTIONS, "-i", str(original), "-map", "0:v:0", "-an", "-vf",
+          f"settb={tb},setpts='PTS-STARTPTS{plan.remove}',select='not({plan.select})',"
+          "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+          "-fps_mode", "passthrough", "-enc_time_base:v", tb, "-c:v", "libx264", "-threads", "2",
+          "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-bf", "0",
+          "-map_metadata", "-1", "-movflags", "+faststart", str(muted)])
+    _check_clock(_index(muted), plan.clock)
+
+
+def _check_clock(media, expected):
+    if media["frame_count"] != len(expected) or any(
+        abs(t - wanted) > 3 for t, wanted in zip(media["frame_times_ms"], expected)
+    ):
+        raise CloudError("视频与预期帧时间不符，已停止自动拆镜，请核对原任务")
+
+
+def _package(source, revision, work, info, first, end, shot, received, dest, progress, plan=None):
     # Check clocks before applying the saved cuts to returned footage.
     remote = _index(received)
     times = info["frame_times_ms"]
     start = times[first]
-    if remote["frame_count"] != end-first or any(
-        abs(t - (times[first+i] - start)) > 3 for i, t in enumerate(remote["frame_times_ms"])
-    ):
-        raise CloudError("云端画面与原片帧时间不符，已停止自动拆镜，请在火山控制台查看原结果")
+    _check_clock(remote, plan.clock if plan else [t-start for t in times[first:end]])
     original = media_path(source.storage_key)
     ffmpeg = [_tool("ffmpeg"), "-nostdin", "-v", "error", "-filter_threads", "1"]
     dest.mkdir()
@@ -247,13 +294,30 @@ def _package(source, revision, work, info, first, end, shot, received, dest, pro
     # Force IDRs on the original cut frames before lossless segment packaging.
     cuts = revision.cuts
     force = ["-force_key_frames", ",".join(f"{times[c]/1000:.8f}" for c in cuts)] if cuts else []
-    _run([*ffmpeg, *_INPUT_OPTIONS, "-i", str(received), "-map", "0:v:0", "-an",
-          "-vf", "setpts=PTS-STARTPTS", "-fps_mode", "passthrough",
+    video = ["-map", "0:v:0", "-vf", "setpts=PTS-STARTPTS"]
+    if plan:
+        tb = str(Fraction(*info["time_base"]))
+        # Restore original frames at their exact timestamps, including VFR and leading spans.
+        graph = (f"[0:v:0]settb={tb},setpts='PTS-STARTPTS{plan.insert}',format=yuv420p,setsar=1[clean];"
+                 f"[1:v:0]setpts=PTS-STARTPTS,select='{plan.select}',pad=ceil(iw/2)*2:ceil(ih/2)*2,"
+                 "format=yuv420p,setsar=1[keep];[clean][keep]interleave=duration=longest[out]")
+        # Interleave omits the final packet duration. Restore it in the bitstream time base.
+        last = (info["end_pts"] - info["frame_pts"][-1]) * Fraction(*info["time_base"])
+        duration = f"setts=duration='if(eq(N,{end-1}),round({last}/TB),DURATION)'"
+        video = [*_INPUT_OPTIONS, "-i", str(original), "-filter_complex_threads", "1",
+                 "-filter_complex", graph, "-map", "[out]", "-bsf:v", duration]
+    _run([*ffmpeg, *_INPUT_OPTIONS, "-i", str(received), *video, "-an", "-fps_mode", "passthrough",
           "-enc_time_base:v", str(Fraction(*info["time_base"])), "-c:v", "libx264",
           "-threads", "3", "-preset", "veryfast", "-crf", "16", "-bf", "0",
           "-pix_fmt", "yuv420p", *force, str(dest / "render.mp4")])
+    if plan:
+        combined = _index(dest / "render.mp4")
+        _check_clock(combined, times)
+        if abs(combined["duration_ms"] - info["duration_ms"]) > 3:
+            raise CloudError("合并后视频结束时间与原片不符，已停止自动拆镜")
     return clip_clean.package(original, work, dest, source.id, source.original_name,
-                              revision.version, cuts, progress, engine=ENGINE)
+                              revision.version, cuts, progress, engine=ENGINE,
+                              protected=plan.intervals if plan else [])
 
 
 def process(source, revision, request, progress, checkpoint):
@@ -267,6 +331,10 @@ def process(source, revision, request, progress, checkpoint):
     info = _load_index(work)
     bounds = [0, *revision.cuts, info["frame_count"]]
     shot = request["shot"]
+    protected = request.get("protected", [])
+    if protected and shot is not None:
+        raise CloudError("单镜去字幕范围错误")
+    plan = _protected_plan(info, revision.cuts, protected) if protected else None
     first, end = (0, bounds[-1]) if shot is None else bounds[shot-1:shot+1]
     root = f"Clean/{source.id}/v{revision.version}/{uuid4().hex}"
     target = media_path(root)
@@ -276,7 +344,10 @@ def process(source, revision, request, progress, checkpoint):
         if not request.get("task_id"):
             progress(15)
             muted = folder / "input.mp4"
-            _encode(media_path(source.storage_key), {**info, "has_audio": False}, first, end, muted)
+            if plan:
+                _ordinary_upload(media_path(source.storage_key), info, plan, muted)
+            else:
+                _encode(media_path(source.storage_key), {**info, "has_audio": False}, first, end, muted)
             progress(25)
             task = _submit(key, muted, request["token"])
             request = {**request, "task_id": task}
@@ -286,15 +357,15 @@ def process(source, revision, request, progress, checkpoint):
         try:
             timing = _receive(key, request["task_id"], received)
         except RemoteFailure:
-            checkpoint({"shot": shot, "token": uuid4().hex})
+            checkpoint({"shot": shot, "token": uuid4().hex, "protected": protected})
             raise
         progress(78)
         dest = folder / "publish"
-        result = _package(source, revision, work, info, first, end, shot, received, dest, progress)
+        result = _package(source, revision, work, info, first, end, shot, received, dest, progress, plan)
         dest.replace(target)
         # An interrupted local run cannot be timed reliably from a later retry.
         if not resumed:
             timing["total_s"] = round(time.monotonic() - started, 3)
         # Keep the server-side checkpoint so a lost file can be downloaded again.
         return {**result, "root": root, "shot": shot, "timing": timing,
-                "token": request["token"], "task_id": request["task_id"]}
+                "token": request["token"], "task_id": request["task_id"], "protected": protected}
