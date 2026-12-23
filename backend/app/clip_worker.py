@@ -334,11 +334,14 @@ def _watch_launcher(pipe: int, stopping: threading.Event) -> None:
 
 
 def main() -> None:
+    from app.services import clip_library_jobs
+
     logging.basicConfig(level=logging.INFO)
     stopping = threading.Event()
     if "--local" in sys.argv:
         threading.Thread(target=_watch_launcher, args=(sys.stdin.fileno(), stopping), daemon=True).start()
     cleanup_at = 0.0
+    library_at = 0.0
     logger.info("启动本机视频处理进程")
     backfill_groups()
     backfill_scripts()
@@ -351,7 +354,13 @@ def main() -> None:
                 with database.SessionLocal() as db:
                     purge_abandoned_uploads(db)
                 cleanup_at = time.monotonic() + 3600
-            if not process_one() and not next(thumbnails, False):
+            if time.monotonic() >= library_at:
+                library_at = time.monotonic() + 12
+                try:
+                    clip_library_jobs.discover()
+                except Exception:
+                    logger.exception("原料库扫描失败，稍后重试")
+            if not process_one() and not clip_library_jobs.process_one() and not next(thumbnails, False):
                 stopping.wait(0.6)
         except SQLAlchemyError:
             logger.exception("无法读取视频任务队列")
