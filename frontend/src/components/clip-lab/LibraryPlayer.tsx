@@ -4,7 +4,7 @@ import { Modal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { library, type Asset, type AssetDetail, type Candidates, type Related } from "@/lib/clipLibrary";
+import { library, type Asset, type AssetDetail, type Related } from "@/lib/clipLibrary";
 
 const SetPreviewOpen = createContext<(open: boolean) => void>(() => {});
 
@@ -178,24 +178,19 @@ function AssetRow({ item, select, matched, source = false }: {
 }
 
 function Relatives({ item, select }: { item: Asset; select: (a: Asset) => void }) {
-  const [keep, setKeep] = useState(true);
   const [data, setData] = useState<Related>();
   const [error, setError] = useState("");
   useEffect(() => {
     const ctrl = new AbortController();
     setData(undefined);
     setError("");
-    library.related(item.id, keep, ctrl.signal).then(res => {
+    library.related(item.id, ctrl.signal).then(res => {
       if (!ctrl.signal.aborted) setData(res);
     }).catch(e => { if (!ctrl.signal.aborted) setError(e.message); });
     return () => ctrl.abort();
-  }, [item.id, keep]);
+  }, [item.id]);
   return <section className="space-y-3 mt-5">
-    <div className="flex gap-2 justify-between flex-wrap items-center">
-      <h3 className="font-semibold text-sm">同类素材</h3>
-      <label className="flex gap-2 text-xs items-center"><input type="checkbox" checked={keep}
-        onChange={e => setKeep(e.target.checked)} />避开本片已用画面</label>
-    </div>
+    <h3 className="font-semibold text-sm">同类素材</h3>
     {error && <p className="text-xs theme-text-muted">{error}</p>}
     {data && <>
       {!data.alternatives.length && <p className="text-xs theme-text-muted">暂无符合条件的已确认不同源素材</p>}
@@ -213,50 +208,10 @@ function Relatives({ item, select }: { item: Asset; select: (a: Asset) => void }
   </section>;
 }
 
-function Alternatives({ item, select }: { item: Asset; select: (a: Asset) => void }) {
-  const [keep, setKeep] = useState(true);
-  const [local, setLocal] = useState(item.continuous);
-  const [input, setInput] = useState("");
-  const [required, setRequired] = useState("");
-  const [data, setData] = useState<Candidates>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setData(undefined);
-    setError("");
-    library.candidates(item, keep, local, required, ctrl.signal).then(res => {
-      if (!ctrl.signal.aborted) setData(res);
-    }).catch(e => { if (!ctrl.signal.aborted) setError(e.message); });
-    return () => ctrl.abort();
-  }, [item, keep, local, required]);
-  return <section className="space-y-3 mt-3">
-    <div className="flex gap-2 justify-between flex-wrap items-center">
-      <span className="text-xs theme-text-muted">仅供预览，不影响智能裂变</span>
-      <label className="flex gap-2 text-xs items-center"><input type="checkbox" checked={keep}
-        onChange={e => setKeep(e.target.checked)} />避开本片已用画面</label>
-    </div>
-    {item.continuous && <label className="flex gap-2 text-xs items-center"><input type="checkbox"
-      checked={local} onChange={e => setLocal(e.target.checked)} />组内局部替换，保持相邻画面连贯</label>}
-    <form className="flex gap-2" onSubmit={e => { e.preventDefault(); setRequired(input.trim()); }}>
-      <input aria-label="额外口播要求" type="search" className="theme-input flex-1 min-w-0 text-sm h-9 rounded-lg px-2"
-        placeholder="口播明确要求，如 眼下 刷头" maxLength={160}
-        value={input} onChange={e => { setInput(e.target.value); if (!e.target.value) setRequired(""); }} />
-      <button className="theme-btn-secondary px-3 rounded-lg text-sm">筛选</button>
-    </form>
-    <p className="theme-text-muted text-xs">按原速覆盖 {duration(item)}，不限镜头数
-      {data && data.requires.length > 0 && " · 须有" + data.requires.join("、")}</p>
-    {error && <p className="text-sm theme-text-muted">{error}</p>}
-    {!data && !error && <p className="text-sm theme-text-muted">正在匹配素材…</p>}
-    {data?.reason && <p className="text-sm theme-text-muted">保留原镜 · {data.reason}</p>}
-    {data?.items.map(a => <AssetRow key={a.id + "/" + a.segment} item={a} select={select} source />)}
-  </section>;
-}
-
 function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asset) => void; search: string }) {
   const [detail, setDetail] = useState<AssetDetail>();
   const [error, setError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [showAlternatives, setShowAlternatives] = useState(false);
   useEffect(() => {
     const ctrl = new AbortController();
     library.detail(item, search, ctrl.signal).then(data => {
@@ -297,13 +252,6 @@ function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asse
             matched={detail.matched_children.includes(child.id)} />)}
         </section>}
         {item.portrait && <Relatives item={item} select={select} />}
-        {item.has_profile && !item.portrait && <div className="mt-4">
-          <button type="button" aria-expanded={showAlternatives} onClick={() => setShowAlternatives(v => !v)}
-            className="inline-flex items-center gap-1 text-sm theme-text-muted hover:text-[var(--accent-1)]">
-            <ChevronRight size={15} className={showAlternatives ? "rotate-90" : ""} />{showAlternatives ? "收起" : "查看"}替换候选
-          </button>
-          {showAlternatives && <Alternatives item={item} select={select} />}
-        </div>}
       </div>
     </div>
   </SetPreviewOpen.Provider>;

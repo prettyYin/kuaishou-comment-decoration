@@ -16,13 +16,13 @@ export interface Asset {
   last_shot: number;
   start_frame: number;
   end_frame: number;
+  /** Attributed ad spend in yuan. Missing until the reporting integration supplies it. */
+  cost_total?: number | null;
   usage_count: number;
   has_children: boolean;
   portrait: boolean;
   groups: string[];
   segment: number | null;
-  has_profile: boolean;
-  continuous: boolean;
 }
 
 export interface AssetDetail {
@@ -38,12 +38,6 @@ export interface AssetDetail {
 export interface Related {
   same_origin: Asset[];
   alternatives: Asset[][];
-}
-
-export interface Candidates {
-  items: Asset[];
-  reason: string | null;
-  requires: string[];
 }
 
 export interface LibraryImport {
@@ -64,12 +58,8 @@ export const library = {
   retry: (ids: number[]) => api.post<{ queued: number }>(base + "/imports/retry", { ids }),
   detail: (item: Asset, search: string, signal: AbortSignal) =>
     apiRequest<AssetDetail>(base + "/" + item.id, { params: { search, segment: item.segment ?? undefined }, signal }),
-  candidates: (item: Asset, keep: boolean, local: boolean, required: string, signal: AbortSignal) =>
-    apiRequest<Candidates>(base + "/" + item.id + "/candidates", {
-      params: { keep_others: keep, local, required, segment: item.segment ?? undefined }, signal,
-    }),
-  related: (id: number, keep: boolean, signal: AbortSignal) =>
-    apiRequest<Related>(base + "/" + id + "/related", { params: { keep_others: keep }, signal }),
+  related: (id: number, signal: AbortSignal) =>
+    apiRequest<Related>(base + "/" + id + "/related", { signal }),
   media: (item: Asset, part: "cover" | "preview", signal: AbortSignal) =>
     apiRequest<Blob>(base + "/" + item.id + "/" + part, {
       params: { segment: item.segment ?? undefined }, binary: true, signal,

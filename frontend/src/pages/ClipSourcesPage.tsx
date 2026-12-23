@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useClipUploads } from "@/components/ClipUploadQueue";
+import { RemixActions, useQuickRemix } from "@/components/clip-lab/QuickRemix";
 import { formatBytes, ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
 import { Modal } from "@/components/Modal";
 import { VolcSettings } from "@/components/clip-lab/VolcSettings";
@@ -55,6 +56,7 @@ function Media({ id, player = false }: { id: number; player?: boolean }) {
 
 export function ClipSourcesPage() {
   const { can, user } = useAuth();
+  const quick = useQuickRemix();
   const { showToast } = useToast();
   const { batch, busy } = useClipUploads();
   const allowImport = can(PERMS.CLIP_LAB_IMPORT);
@@ -218,8 +220,7 @@ export function ClipSourcesPage() {
                 {developer && <td className="px-4 theme-text-muted text-xs">{!ready ? "—" : s.confirmed ? "已确认" : "待确认"}</td>}
                 <td className="px-4"><div className="text-xs">{new Date(s.created_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })}</div>
                   <div className="theme-text-muted text-xs mt-1">{s.creator_name}</div></td>
-                <td className="px-4">{ready && <Link className="inline-flex gap-1.5 items-center mr-4 font-medium theme-text-accent"
-                  to={"/clip-lab/remix/" + s.id}><Replace size={15} />智能裂变</Link>}{ready ? developer ?
+                <td className="px-4">{ready && <div className="w-40 mb-2"><RemixActions source={s.id} quick={quick} /></div>}{ready ? developer ?
                   <Link className="text-sm theme-text-accent inline-flex gap-1.5 items-center" to={"/clip-lab/review/" + s.id}><Scissors size={15} />校对切点</Link> :
                   <button className="theme-text-accent" onClick={() => setPreview(s)}>预览</button> :
                   s.status === "failed" && allowImport ? <button className="theme-text-accent" onClick={() => retry(s.id)}>重新分析</button> : "—"}</td>
@@ -237,6 +238,8 @@ export function ClipSourcesPage() {
       memoryKey={"clip-lab:last-spu:" + user?.id} onClose={() => setFiles(null)}
       onSubmit={(brand, spu) => { setFilter({ ...reset, brand, spu }); setFiles(null); }} />}
     {preview && <Modal title={preview.original_name} subtitle={preview.spu_name + " · " + preview.width + " × " + preview.height + " · " + preview.frame_count + " 帧"}
-      open onClose={() => setPreview(null)}><Media id={preview.id} player /></Modal>}
+      open onClose={() => setPreview(null)}><Media id={preview.id} player />
+      <div className="w-40 mt-4 ml-auto"><RemixActions source={preview.id} quick={quick} /></div>
+    </Modal>}
   </div>;
 }
