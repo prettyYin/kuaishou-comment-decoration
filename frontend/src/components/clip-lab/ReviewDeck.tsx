@@ -172,6 +172,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
                     aria-expanded={header ? group?.expanded : undefined}>
                     <span className="tabular-nums">{timecode(startMs)} – {timecode(endMs)}</span>
                     {recommendation && <span className="clip-badge clip-group-tag">{groupName}</span>}
+                    {header && group?.selling_point && <strong>{group.selling_point}</strong>}
                     {oneTake && <span className="clip-badge clip-group-tag">一镜到底</span>}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
                     {header && <ChevronRight size={15} className="clip-group-chevron" />}

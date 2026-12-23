@@ -7,6 +7,7 @@ import { PERMS } from "@/lib/permissions";
 import { clipApi, type ClipDetail, type Recommendation, type Recommendations, type GroupCategory, type ShotRange } from "@/lib/clipLab";
 import { frameTime, timecode, type Segment } from "./reviewClock";
 import { ShotThumbnail } from "./ShotThumbnail";
+import { displayRows, type Fold } from "./shotGroups";
 import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
@@ -18,50 +19,9 @@ export const typeTint = {
 export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
-type Fold = ShotRange & { key: string; kind: "kol" | "action"; tint: CSSProperties; expanded: boolean };
 type DisplayGroup = Recommendation & Fold;
-export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "kol" ? " · " + groupName : "");
-interface DisplayRow extends Segment {
-  shot: number;
-  depth: number;
-  oneTake?: boolean;
-  group?: Fold;
-  header?: boolean;
-}
-
-function displayRows(segments: Segment[], groups: Fold[], actions: Fold[], takes: ShotRange[]) {
-  const oneTakes = new Map(takes.map(t => [t.start_frame, t.end_frame]));
-  const parents = new Map(groups.map((g) => [g.first_shot, g]));
-  const children = new Map(actions.map((g) => [g.first_shot, g]));
-  const rows: DisplayRow[] = [];
-  const folds: Fold[] = [];
-  function header(g: Fold, depth = 0) {
-    folds.push(g);
-    rows.push({ start: g.start_frame, end: g.end_frame, length: g.end_frame - g.start_frame,
-      excluded: false, shot: g.first_shot, group: g, header: true, depth });
-  }
-  let parent: Fold | undefined;
-  let action: Fold | undefined;
-  segments.forEach((s, i) => {
-    const shot = i + 1;
-    if (!parent || shot > parent.last_shot) parent = parents.get(shot);
-    if (parent?.first_shot === shot) header(parent);
-    if (parent && !parent.expanded) return;
-    if (!action || shot > action.last_shot) {
-      action = children.get(shot);
-      // When the two ranges coincide, one click should expose the physical shots.
-      if (action && parent) {
-        action = action.first_shot === parent.first_shot && action.last_shot === parent.last_shot
-          ? undefined : { ...action, tint: parent.tint };
-      }
-    }
-    if (action?.first_shot === shot) header(action, parent ? 1 : 0);
-    if (action && !action.expanded) return;
-    rows.push({ ...s, shot, group: action ?? parent, depth: Number(!!parent) + Number(!!action),
-      oneTake: oneTakes.get(s.start) === s.end });
-  });
-  return { rows, folds, track: rows.filter((r) => !r.header || !r.group?.expanded) };
-}
+export const foldTitle = (g: Fold) => [shotRange(g), g.kind === "kol" ? groupName : g.selling_point]
+  .filter(Boolean).join(" · ");
 
 export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: boolean, segments: Segment[]) {
   const { can } = useAuth();
@@ -124,9 +84,13 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
       // A changed internal cut invalidates the action, even with identical outer boundaries.
       const inner = cuts.slice(g.first_shot - 1, g.last_shot - 1);
       if (inner.some((cut, i) => segments[first + 1 + i].start !== cut)) return [];
-      const key = "action-" + g.start_frame + "-" + g.end_frame;
       const tint = { "--group-tint": "var(--accent-1)" } as CSSProperties;
-      return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "action", expanded: expanded.includes(key) }];
+      const offset = first + 1 - g.first_shot;
+      return [g, ...(g.parts ?? [])].map((span): Fold => {
+        const key = "action-" + span.start_frame + "-" + span.end_frame;
+        return { ...span, first_shot: span.first_shot + offset, last_shot: span.last_shot + offset,
+          tint, key, kind: "action", expanded: expanded.includes(key) };
+      });
     });
     return { groups, visibleGroups, actions, ...displayRows(segments, visibleGroups, actions, data?.version === version ? data.one_takes ?? [] : []) };
   }, [segments, data, expanded, version, cuts]);

@@ -163,6 +163,14 @@ class ClipShotRange(BaseModel):
     last_shot: int
 
 
+class ClipSellingPoint(ClipShotRange):
+    selling_point: str
+
+
+class ClipActionSequence(ClipShotRange):
+    parts: list[ClipSellingPoint]
+
+
 class ClipOriginal(ClipShotRange):
     kind: Literal["one_take", "kol"]
 
@@ -275,4 +283,4 @@ class ClipGroupsOut(BaseModel):
     editable: bool = False
     groups: list[ClipGroupOut] = Field(default_factory=list)
     one_takes: list[ClipShotRange] = Field(default_factory=list)
-    actions: list[ClipShotRange] = Field(default_factory=list)
+    actions: list[ClipActionSequence | ClipShotRange] = Field(default_factory=list)

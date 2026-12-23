@@ -348,6 +348,17 @@ def test_action_names_are_private_even_when_speech_is_disabled(
     result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
     assert result["status"] == "disabled" and result["actions"] == [span]
 
+    full = dict(start_frame=0, end_frame=30, first_shot=1, last_shot=4)
+    parts = [dict(start_frame=0, end_frame=12, first_shot=1, last_shot=2, selling_point="遮盖"),
+             dict(**span, selling_point="防水")]
+    monkeypatch.setattr(clip_lab, "material_groups", lambda *args: [
+        dict(**full, name="连续演示", children=[], parts=[
+            dict(**p, name="内部动作", children=[{"distance": 4}]) for p in parts
+        ])
+    ])
+    result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
+    assert result["actions"] == [dict(**full, parts=parts)]
+
 
 def test_thumbnail_backfill_uses_saved_cuts_without_reanalysis(client, super_admin_headers, product,
                                                               fake_engine, monkeypatch):

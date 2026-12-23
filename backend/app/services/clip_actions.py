@@ -37,6 +37,15 @@ class Example(Action):
     display_sets: list[int] = Field(default_factory=list)
 
 
+class DemoPart(BaseModel):
+    selling_point: str = Field(min_length=1, max_length=40)
+    signatures: list[str] = Field(min_length=2)
+
+
+class DemoSequence(BaseModel):
+    parts: list[DemoPart] = Field(min_length=2)
+
+
 def examples_path(brand_id: int, spu_id: int) -> Path:
     return media_path(f"ActionExamples/{brand_id}/{spu_id}/{ENGINE}.json")
 
@@ -155,22 +164,41 @@ class Match:
 
 
 def _display_pose(shot: int, bounds: list[int], pair, known: dict[int, Match],
-                  barriers: set[int]) -> Match | None:
-    """Two distinct, directly recognized poses must corroborate the new view."""
+                  barriers: set[int], run: list[Match]) -> Match | None:
+    """Require independent visual evidence from directly recognized shots."""
     features = None
     for i, j in ((shot - 2, shot - 1), (shot - 1, shot + 1), (shot + 1, shot + 2)):
         a, b = known.get(i), known.get(j)
         if not a or not b or a.reference == b.reference:
             continue
         shared = a.display_sets & b.display_sets
-        if not shared or a.action != b.action:
+        if (not shared or a.action.category != b.action.category or b.action.stage != 3
+                or (a.action.stage == 2 and shot < i)):
             continue
         if any(f in barriers for f in bounds[min(i, shot):max(j, shot)]):
             continue
         if features is None:
             features = list(_features(pair))
         if all(_continuous(m.features, features, strict=True) for m in (a, b)):
-            return Match(shot, bounds[shot - 1], bounds[shot], a.action, None, features, None, shared)
+            action = Action(category=a.action.category, stage=3, name="展示美好")
+            return Match(shot, bounds[shot - 1], bounds[shot], action, None, features, None, shared)
+
+    # Fingers often obscure the face in a blend-to-result shot. Only extend
+    # an explicitly taught transition, with evidence from the same open run.
+    if len(run) < 3 or bounds[shot - 1] in barriers:
+        return None
+    before, blend, result = run[-3:]
+    if (result.shot != shot - 1 or not result.display_sets or result.reference is None
+            or not result.action.name.endswith("_展示美好")
+            or len({m.reference for m in run[-3:]}) < 3
+            or any(m.distance is None or m.distance > ANCHOR_DISTANCE for m in (before, blend))):
+        return None
+    if features is None:
+        features = list(_features(pair))
+    if (_continuous(result.features, features)
+            and all(_continuous(m.features, features, strict=True) for m in (before, blend))):
+        action = Action(category=result.action.category, stage=3, name="展示美好")
+        return Match(shot, bounds[shot - 1], bounds[shot], action, None, features, None, result.display_sets)
     return None
 
 
@@ -209,12 +237,51 @@ def _group(run: list[Match]) -> dict | None:
                 category=["使用演示", run[0].action.category], name="_".join(words), children=children)
 
 
-def classify(work: Path, bounds: list[int], examples: list[Example], barriers: set[int]) -> list[dict]:
+def _sequences(groups: list[dict], known: dict[int, Match], barriers: set[int],
+               sequences: list[DemoSequence]) -> list[dict]:
+    """Keep complete action groups as parts. Never join on a shared backdrop alone."""
+    if not sequences:
+        return groups
+    # Compare ordered visual references, without source numbers or absolute times.
+    keys = []
+    for group in groups:
+        refs = [known.get(c["shot"]) for c in group["children"]]
+        keys.append([f"{m.reference:0128x}" if m and m.reference is not None
+                     and m.distance is not None and m.distance <= ANCHOR_DISTANCE else None for m in refs])
+    patterns = [([p.signatures for p in seq.parts], seq.parts)
+                for seq in sorted(sequences, key=lambda s: len(s.parts), reverse=True)]
+    out = []
+    i = 0
+    while i < len(groups):
+        for pattern, labels in patterns:
+            end = i + len(pattern)
+            if keys[i:end] != pattern:
+                continue
+            parts = groups[i:end]
+            if any(a["end_frame"] != b["start_frame"] or b["start_frame"] in barriers
+                   for a, b in zip(parts, parts[1:])):
+                continue
+            out.append(dict(first_shot=parts[0]["first_shot"], last_shot=parts[-1]["last_shot"],
+                            start_frame=parts[0]["start_frame"], end_frame=parts[-1]["end_frame"],
+                            category=["使用演示", "连续演示"], name="_".join(g["name"] for g in parts),
+                            children=[c for g in parts for c in g["children"]],
+                            parts=[dict(g, selling_point=p.selling_point) for g, p in zip(parts, labels)]))
+            i = end
+            break
+        else:
+            out.append(groups[i])
+            i += 1
+    return out
+
+
+def classify(work: Path, bounds: list[int], examples: list[Example], barriers: set[int],
+             sequences: list[DemoSequence] | None = None) -> list[dict]:
     if not examples:
         return []
     bank = [(int(e.signature, 16), Action.model_validate(e.model_dump())) for e in examples]
     memberships = {int(e.signature, 16): frozenset(e.display_sets) for e in examples
-                   if e.stage == 3 and e.name == "展示美好" and e.display_sets}
+                   if e.display_sets and (e.stage == 3 and e.name == "展示美好"
+                                          or e.stage == 2 and e.name.endswith("_展示美好"))}
     known, unmatched = {}, {}
     for shot, pair in samples(work, bounds):
         distance, ref, action = _recognize(int(signature(pair), 16), bank)
@@ -230,7 +297,7 @@ def classify(work: Path, bounds: list[int], examples: list[Example], barriers: s
     for shot in range(1, len(bounds)):
         current = known.get(shot)
         if shot in unmatched:
-            current = _display_pose(shot, bounds, unmatched[shot], known, barriers)
+            current = _display_pose(shot, bounds, unmatched[shot], known, barriers, run)
         if current is None:
             continue
         if run and not _follows(run, current, barriers):
@@ -240,11 +307,11 @@ def classify(work: Path, bounds: list[int], examples: list[Example], barriers: s
         run.append(current)
     if group := _group(run):
         groups.append(group)
-    return groups
+    return _sequences(groups, known, barriers, sequences or [])
 
 
 def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[int]) -> list[dict]:
-    """The private index keeps names, provenance and child spans. The API exposes spans only."""
+    """Keep names and matching evidence private. Publish spans and approved selling points."""
     try:
         bank = examples_path(source.brand_id, source.spu_id)
         if not bank.is_file() or not source.work_key:
@@ -255,7 +322,7 @@ def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[in
             return []
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
-        identity = dict(engine=ENGINE, grouping=2, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=3, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
                         examples=hashlib.sha256(raw).hexdigest())
@@ -270,7 +337,8 @@ def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[in
         data = json.loads(raw)
         if (data["brand_id"], data["spu_id"]) != (source.brand_id, source.spu_id):
             return []
-        groups = classify(work, bounds, [Example.model_validate(e) for e in data["examples"]], barriers)
+        groups = classify(work, bounds, [Example.model_validate(e) for e in data["examples"]], barriers,
+                          [DemoSequence.model_validate(seq) for seq in data.get("sequences", [])])
         publish(index, dict(identity=identity, groups=groups))
         return groups
     except (OSError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError, cv2.error):

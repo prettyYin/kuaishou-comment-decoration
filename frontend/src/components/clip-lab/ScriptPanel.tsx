@@ -75,8 +75,10 @@ export function useShotScript({ source, preview, state, segments, sound }: Props
   const shot = segments.findIndex((s) => s.start <= frame && frame < s.end);
   const ranges = [{ key: "all", label: "整片", first: 1, last: segments.length }];
   for (const group of [...state.visibleGroups, ...state.actions]) {
-    if (group.start_frame <= frame && frame < group.end_frame) {
-      ranges.push({ key: group.kind, label: shotRange(group) + " 镜", first: group.first_shot, last: group.last_shot });
+    if (group.start_frame <= frame && frame < group.end_frame &&
+        !ranges.some(r => r.first === group.first_shot && r.last === group.last_shot)) {
+      const label = shotRange(group) + " 镜" + (group.selling_point ? " · " + group.selling_point : "");
+      ranges.push({ key: group.key, label, first: group.first_shot, last: group.last_shot });
     }
   }
   if (shot >= 0) ranges.push({ key: "shot", label: "第 " + (shot + 1) + " 镜", first: shot + 1, last: shot + 1 });

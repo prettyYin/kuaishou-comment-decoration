@@ -165,6 +165,91 @@ def test_new_pose_needs_two_distinct_confirmed_views_and_cannot_propagate(tmp_pa
     assert spans([first, unseen, second], anchors + conflict) == []
 
 
+def test_blend_then_display_preserves_both_actions_and_can_recover_a_missing_pose(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    base = _texture(70)
+    views = [base, np.roll(base, 10, axis=0), np.roll(base, -10, axis=1), np.roll(base, -14, axis=0)]
+    bounds = _scene(work, views)
+    db = Mock()
+    db.execute.return_value.one.return_value = (
+        SimpleNamespace(stream_info={"frame_count": bounds[-1]}, work_key="work"),
+        SimpleNamespace(cuts=bounds[1:-1]),
+    )
+    origin = dict(source_id=2, version=3, category="眼下遮瑕")
+    labels = tmp_path / "input.json"
+    actions.publish(labels, dict(brand_id=3, spu_id=2, examples=[
+        dict(**origin, shot=1, stage=1, name="抹黑眼圈"),
+        dict(**origin, shot=2, stage=2, name="双手抹开"),
+        dict(**origin, shot=3, stage=2, name="双手抹开_展示美好"),
+    ], display_runs=[dict(**origin, first_shot=3, last_shot=4)]))
+    bank = json.loads(build(labels, db).read_bytes())["examples"]
+    examples = [actions.Example.model_validate(e) for e in bank]
+    assert examples[2].name == "双手抹开_展示美好" and examples[2].stage == 2
+    assert examples[2].display_sets == examples[3].display_sets == [0]
+    for refs, distance in [(examples, 0), (examples[:-1], None)]:
+        group, = actions.classify(work, bounds, refs, set())
+        assert group["name"] == "抹黑眼圈_双手抹开_展示美好"
+        assert group["last_shot"] == 4 and group["children"][-1]["distance"] == distance
+        limited, = actions.classify(work, bounds, refs, {30})
+        assert limited["last_shot"] == 3
+    # Without the explicit association, the extra pose is left unclassified.
+    examples[2].display_sets.clear()
+    assert actions.classify(work, bounds, examples[:-1], set())[0]["last_shot"] == 3
+
+
+def test_sequence_reuses_ordered_groups_with_no_gaps_or_crossing_barriers(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    face = _texture(70)
+    first = [face, np.roll(face, 10, axis=0)]
+    second = [np.roll(face, -10, axis=1), np.roll(face, -14, axis=0)]
+    bounds = _scene(work, first + second)
+    db = Mock()
+    db.execute.return_value.one.return_value = (
+        SimpleNamespace(stream_info={"frame_count": bounds[-1]}, work_key="work"),
+        SimpleNamespace(cuts=bounds[1:-1]),
+    )
+    origin = dict(source_id=7, version=1)
+    training = dict(brand_id=1, spu_id=2, examples=[
+        dict(**origin, shot=1, stage=1, name="点涂鼻翼", category="面部遮瑕"),
+        dict(**origin, shot=2, stage=3, name="展示美好", category="面部遮瑕"),
+        dict(**origin, shot=3, stage=1, name="涂抹脸颊", category="全脸底妆"),
+        dict(**origin, shot=4, stage=2, name="粉扑拍开", category="全脸底妆"),
+    ], sequences=[dict(**origin, parts=[
+        dict(first_shot=1, last_shot=2, selling_point="遮盖"),
+        dict(first_shot=3, last_shot=4, selling_point="防水"),
+    ])])
+    path = tmp_path / "input.json"
+    actions.publish(path, training)
+    dest = build(path, db)
+    published = dest.read_bytes()
+    bank = json.loads(published)
+    assert "source_id" not in str(bank["sequences"])
+    examples = [actions.Example.model_validate(e) for e in bank["examples"]]
+    sequences = [actions.DemoSequence.model_validate(e) for e in bank["sequences"]]
+    training["sequences"][0]["parts"][1]["first_shot"] = 2
+    actions.publish(path, training)
+    with pytest.raises(ValueError, match="互不重叠"):
+        build(path, db)
+    assert dest.read_bytes() == published
+
+    def detect(views, barriers=()):
+        return actions.classify(work, _scene(work, views), examples, set(barriers), sequences)
+
+    group, = detect([_texture(21), *first, *second])
+    assert (group["first_shot"], group["last_shot"]) == (2, 5)
+    assert [c["shot"] for c in group["children"]] == [2, 3, 4, 5]
+    assert [(g["first_shot"], g["last_shot"], g["selling_point"]) for g in group["parts"]] == [
+        (2, 3, "遮盖"), (4, 5, "防水")]
+    assert group["name"] == "点涂鼻翼_展示美好_涂抹脸颊_粉扑拍开"
+    for separate in (detect(first + second, {20}), detect(second + first),
+                     detect(first + [_texture(21)] + second)):
+        assert len(separate) == 2 and all("parts" not in g for g in separate)
+
+
 def test_local_index_scoping_cache_and_edited_shots(tmp_path, monkeypatch, demo):
     bounds, examples = demo
     monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path.parent))

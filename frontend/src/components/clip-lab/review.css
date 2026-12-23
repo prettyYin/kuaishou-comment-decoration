@@ -129,6 +129,7 @@
 .clip-shot-scroll { --shot-indent: clamp(12px, 1.6cqw, 22px) }
 .clip-shot[data-depth="1"] { margin-inline-start: var(--shot-indent) }
 .clip-shot[data-depth="2"] { margin-inline-start: calc(2 * var(--shot-indent)) }
+.clip-shot[data-depth="3"] { margin-inline-start: calc(3 * var(--shot-indent)) }
 .clip-shot:last-child { border-bottom: none }
 .clip-shot:hover { background-color: var(--surface) }
 .clip-shot[data-active="true"] { background: var(--clip-selected); box-shadow: inset 4px 0 var(--accent-1) }

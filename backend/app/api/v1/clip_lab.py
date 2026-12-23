@@ -26,7 +26,7 @@ from app.models import (
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipOneTakeIn, ClipOriginalItem, ClipReplacementIn,
-    ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
+    ClipActionSequence, ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
     ClipCleanOut, ClipCleanTrial, ClipCloudIn, ClipCloudJob, ClipLineEdit, ClipScriptOut, ClipStatus,
     ClipUploaded, ClipUploadIn, ClipUploadOut, VolcKeyIn, VolcKeyStatus,
 )
@@ -394,7 +394,10 @@ def recommendations(source_id: int, db: DB, user: Reader) -> ClipGroupsOut:
     # Visual demonstrations do not depend on speech, but cannot straddle a recommendation.
     barriers = {f for g in out.groups if g.category != "exclude" for f in (g.start_frame, g.end_frame)}
     barriers.update(f for t in takes for f in (t.start_frame, t.end_frame))
-    out.actions = [ClipShotRange.model_validate(g) for g in material_groups(source, revision, barriers)]
+    out.actions = [
+        (ClipActionSequence if g.get("parts") else ClipShotRange).model_validate(g)
+        for g in material_groups(source, revision, barriers)
+    ]
     return out
 
 
