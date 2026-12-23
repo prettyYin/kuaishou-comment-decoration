@@ -178,9 +178,14 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
     if (view === "mediakit") return Number(new URLSearchParams(location.search).get("job")) || undefined;
   });
   const jobs = job?.jobs ?? [];
+  const reference = job?.trial?.reference;
+  // A historical match is a read-only preview, never the active revision's task.
+  const historical = reference && !jobs.some(j => j.id === reference.id) ? reference : undefined;
+  const previews = historical ? [...jobs, historical] : jobs;
   const running = jobs.find(isRunning);
   const full = jobs.find(j => j.shot == null && j.status === "ready");
-  const single = jobs.find(j => j.id === clip && j.status === "ready");
+  const single = previews.find(j => j.id === clip && j.status === "ready");
+  const trial = clip === "trial" || (reference && single?.id === reference.id) ? job?.trial : null;
   const current = jobs.find(j => j.shot === scope);
   const hasReady = jobs.some(j => j.status === "ready");
   const blocked = current?.blocked || jobs.some(j => j.blocked && j.shot == null);
@@ -203,7 +208,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
     setSettings(true);
   }
   function openCloud() {
-    if (admin && job && !job.configured && !jobs.length) return openSettings();
+    if (admin && job && !job.configured && !previews.length) return openSettings();
     preview.pause();
     setShot(source.cuts.filter(n => n <= preview.frame).length + 1);
     setWhole(false);
@@ -217,9 +222,10 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
   }
   return <>
     {settings && <VolcSettings onClose={() => { setSettings(false); retry(); }} />}
-    {clip === "trial" && job?.trial && <TrialPlayer source={source} trial={job.trial} shot={job.trial.shot}
-      initialFrame={preview.frame} onDismiss={() => setClip(undefined)} />}
-    {single?.shot && <TrialPlayer source={source} shot={single.shot} cloud={single}
+    {trial ? <TrialPlayer source={source} trial={trial} shot={trial.shot}
+      cloud={trial.reference ?? undefined} initialCloud={!!single}
+      initialFrame={preview.frame} onDismiss={() => setClip(undefined)} /> :
+    single?.shot && <TrialPlayer source={source} shot={single.shot} cloud={single}
       initialFrame={preview.frame} onDismiss={() => setClip(undefined)} />}
     {cloudOpen && job && <Modal open onClose={() => setCloudOpen(false)}
       title="火山引擎去字幕" subtitle="AI MediaKit · 字幕擦除精细化版">
@@ -253,9 +259,10 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
           </>}
         </>}
         {error && <button className="text-rose-500" type="button" onClick={retry}>{error} · 重试</button>}
-        {!!jobs.length && <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">
-          {jobs.map(item => <div key={item.id} className="flex items-center gap-3 py-1 flex-wrap">
-            <span className="mr-auto">{item.shot ? "第 " + item.shot + " 镜" : item.blocked ? "异常任务" : "整片"}</span>
+        {!!previews.length && <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">
+          {previews.map(item => <div key={item.id} className="flex items-center gap-3 py-1 flex-wrap">
+            <span className="mr-auto">{item.shot ? "第 " + item.shot + " 镜" : item.blocked ? "异常任务" : "整片"}
+              {item === historical && " · 历史试片"}</span>
             {item.status === "ready" ? <>
               <button type="button" className="theme-text-accent" onClick={() => watch(item)}>预览</button>
               {editable && <CleanDownloads job={item} name={source.original_name} />}
@@ -277,7 +284,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
           title={job?.trial ? "查看本机第 " + job.trial.shot + " 镜试片" : "当前切点版本暂无本机试片"}
           onClick={() => { preview.pause(); setClip("trial"); }}>ProPainter{job?.trial && " · 第 " + job.trial.shot + " 镜"}</button>
         <button type="button" aria-pressed={showFull} aria-haspopup="dialog" onClick={openCloud}
-          disabled={!job || (!editable && !jobs.length && !admin)}>
+          disabled={!job || (!editable && !previews.length && !admin)}>
           {((showFull && !output.ready) || running) && <LoaderCircle size={12} className="animate-spin" />}
           火山引擎{running ? " · " + progressLabel(running) : hasReady ? " · 已完成" : ""}</button>
       </div>

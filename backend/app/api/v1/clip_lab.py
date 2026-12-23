@@ -686,7 +686,9 @@ def _clean_trial(source: ClipSource, revision: ClipRevision) -> ClipCleanTrial |
         return None
     try:
         data = json.loads(_trial_path(source, "report.json").read_bytes())
-        trial = ClipCleanTrial.model_validate(data)
+        trial = ClipCleanTrial.model_validate({**data, "reference": None}) if isinstance(data, dict) else None
+        if trial is None:
+            return None
         info = source.stream_info or {}
         bounds = [0, *revision.cuts, info.get("frame_count")]
         if (data.get("source_id") != source.id or data.get("version") != revision.version
@@ -702,13 +704,33 @@ def _clean_trial(source: ClipSource, revision: ClipRevision) -> ClipCleanTrial |
         return None
 
 
+def _trial_reference(db: Session, source: ClipSource, trial: ClipCleanTrial) -> ClipCloudJob | None:
+    """Use a completed single-shot reference only if both original frame boundaries match."""
+    rows = db.execute(select(ClipJob, ClipRevision.cuts).join(
+        ClipRevision, ClipRevision.id == ClipJob.revision_id,
+    ).where(ClipJob.source_id == source.id, ClipRevision.source_id == source.id,
+            ClipJob.kind == "mediakit", ClipJob.status == "ready").order_by(ClipJob.id.desc()))
+    for job, cuts in rows:
+        if not isinstance(job.result, dict) or job.result.get("shot") != trial.shot:
+            continue
+        bounds = [0, *cuts, source.stream_info["frame_count"]]
+        if bounds[trial.shot-1:trial.shot+1] == [trial.start_frame, trial.end_frame]:
+            cloud = _cloud_out(job)
+            if cloud.status == "ready":
+                return cloud
+    return None
+
+
 @router.get("/sources/{source_id}/clean")
 def clean_status(source_id: int, db: DB, user: Reader) -> ClipCleanOut:
     _require_clean()
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    trial = _clean_trial(source, revision)
+    if trial:
+        trial.reference = _trial_reference(db, source, trial)
     return ClipCleanOut(version=revision.version, originals=originals.ranges(db, source, revision),
                         configured=volc.status(db, "mediakit")["configured"],
-                        trial=_clean_trial(source, revision), jobs=[_cloud_out(j) for j in _cloud_jobs(db, revision)])
+                        trial=trial, jobs=[_cloud_out(j) for j in _cloud_jobs(db, revision)])
 
 
 @router.get("/sources/{source_id}/clean/trial/{version}/shot")

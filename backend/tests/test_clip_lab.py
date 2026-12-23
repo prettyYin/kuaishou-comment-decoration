@@ -844,6 +844,51 @@ def test_archived_clean_job_hidden(client, super_admin_headers, product, fake_en
     assert db_session.get(ClipJob, old.id).status == "ready"
 
 
+def test_clean_trial_reuses_only_matching_ready_cloud_shots(
+        client, super_admin_headers, product, fake_engine, mock_volc, db_session):
+    from app.services.clip_volcengine import ENGINE
+
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    assert clip_worker.process_one()
+    source = db_session.get(ClipSource, sid)
+    revision = db_session.scalar(select(ClipRevision).filter_by(source_id=sid, version=1))
+    url = f"{BASE}/sources/{sid}"
+    data = {"root": "Clean/trial-reference", "engine": ENGINE, "count": 1, "shot": 4,
+            "timing": {"total_s": 338.468}, "token": "private"}
+    cloud = ClipJob(source_id=sid, kind="mediakit", revision_id=revision.id, status="ready",
+                    created_by=source.created_by, result=data)
+    db_session.add(cloud)
+    db_session.commit()
+    folder = media_path(data["root"])
+    folder.mkdir(parents=True)
+    movie = folder / "clean.mp4"
+
+    def trial(version, start):
+        assert client.patch(url + "/cuts", headers=h, json={
+            "version": version-1, "cuts": [10, 12, start], "confirm": True,
+        }).is_success
+        dest = media_path(f"CleanTrials/{sid}/v{version}")
+        dest.mkdir(parents=True)
+        (dest / "shot.mp4").write_bytes(b"trial")
+        (dest / "report.json").write_text(json.dumps(dict(
+            engine="propainter", source_id=sid, source_sha256=source.content_sha256, version=version,
+            shot=4, start_frame=start, end_frame=30, fps=30, height=80, input_width=80, input_height=64,
+            device="RTX 4060", peak_mib=2733, times={"total": 193, "inference": 169},
+            reference={"id": 999})))
+
+    trial(2, 22)
+    assert client.get(url + "/clean", headers=h).json()["trial"]["reference"] is None
+    movie.write_bytes(b"cloud")
+    body = client.get(url + "/clean", headers=h).json()
+    assert body["jobs"] == [] and body["trial"]["device"] == "RTX 4060"
+    ref = body["trial"]["reference"]
+    assert ref["id"] == cloud.id and ref["timing"]["total_s"] == 338.468
+    assert "token" not in ref and "root" not in ref
+    trial(3, 23)
+    assert client.get(url + "/clean", headers=h).json()["trial"]["reference"] is None
+
+
 def test_clean_trial_bound_to_source_and_revision(client, super_admin_headers, product, fake_engine,
                                                   monkeypatch, db_session):
     monkeypatch.setattr(settings, "CLIP_CLEAN", True)

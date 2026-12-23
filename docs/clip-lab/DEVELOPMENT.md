@@ -45,6 +45,24 @@
 
 本机开发模式读取 `CleanTrials/<成片 ID>/v<切点版本>/` 下的 `report.json` 和 `shot.mp4`。服务对照成片的 SHA-256、切点版本、帧率和起止帧。试片只读，不触发重新推理或上传。
 
+#### RTX 4060 同帧复测
+
+打开 [2.90 秒的衣领和刺绣](http://127.0.0.1:15173/clip-lab/review/4?view=propainter&frame=4530) 或 [12.70 秒的手和产品](http://127.0.0.1:15173/clip-lab/review/4?view=propainter&frame=4824)。点播放器上方的 ProPainter 或 AI MediaKit，切换时停在同一帧，保留放大位置。右上角可以下载当前视频。
+
+《12.18.7》第 62 镜时长 15.267 秒，458 帧。原片与两版输出为 1080 × 1920、30 fps。两版都处理胸前的大字，额头黄字和底部备案文字保留。ProPainter 沿用原有 OCR 框和固定字形提取方法，修复带从第 1160 行起高 540 像素，网络输入 576 × 288，单精度。AI MediaKit 使用历史任务 21 的精细化版输出，检测范围为高度的 50% 至 92%。两套流程的掩膜和计时范围不同。
+
+| 处理流程 | 推理或云端处理 | 从开始处理到 MP4 就绪 |
+|---|---:|---:|
+| RTX 4060 第一次 | 169.396 秒 | 193.065 秒 |
+| RTX 4060 第二次 | 166.681 秒 | 178.730 秒 |
+| AI MediaKit 历史任务 21 | 236 秒 | 338.468 秒 |
+
+复测时在下方命令末尾加 `--shot-only`，每轮使用新输出目录。总用时含读片、生成掩膜、加载模型、推理、编码和帧数校验，复用已有 OCR，不写原始预测数组和历史三版拼接视频。两次本机 MP4 逐字节相同，PyTorch 张量显存峰值均为 2733 MiB。页面展示第一轮报告。火山总时长包含传输、轮询和本机合回音轨。两种输出逐帧时间戳对齐，AAC 数据一致。此记录只用于单镜评估。
+
+此次使用 v5 的 OCR 记录，发布前核对 v6 已确认切点、来源摘要和帧区间相同。v6 报告记录 `ocr_version=5`，v5 旧试片保持原样。开发模式下，服务端只将同一来源、同一镜号、两端原帧边界均相符且文件可用的已完成单镜任务放入 `trial.reference`。历史任务不会加入当前修订的任务列表，不改变整段原片入库策略。
+
+#### 环境与复现
+
 独立脚本 [clip_propainter_trial.py](../../backend/scripts/clip_propainter_trial.py) 用于本机离线评估。采用 [ProPainter 版本 3267825](https://github.com/sczhou/ProPainter/tree/326782529a63d997cab80ab21439b92ed422b3d3) 及 [v0.1.0 的三个模型文件](https://github.com/sczhou/ProPainter/releases/tag/v0.1.0)。[S-Lab 许可](https://github.com/sczhou/ProPainter/blob/main/LICENSE) 仅允许非商业用途，商用须另获许可。代码仓库和权重存放在本机忽略目录，未接入自动去字幕队列。
 
 本次试验使用独立 Python 3.12 环境、PyTorch 2.6.0 与 torchvision 0.21.0 的 CUDA 12.4 版本、NumPy 1.26.4、SciPy 1.15.3、opencv-python-headless 4.11.0.86、einops 和 FFmpeg。工作目录为 `backend/data/clip-lab/pp-lab`。以下参数适用于本次 30 fps、1080 × 1920 的第 62 镜。三个输入变量分别指向原片文件、V1 任务目录和 V2 任务目录。输出使用独立新目录，核对帧数、音轨、画面和时间后再将三个结果文件复制到试片目录，最后放入报告。

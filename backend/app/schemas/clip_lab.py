@@ -132,6 +132,9 @@ class ClipCleanTrial(BaseModel):
     input_width: int = Field(gt=0)
     input_height: int = Field(gt=0)
     times: ClipTrialTiming
+    device: str | None = None
+    peak_mib: int | None = Field(default=None, ge=0)
+    reference: "ClipCloudJob | None" = None
 
 
 class ClipCloudIn(ClipExportIn):

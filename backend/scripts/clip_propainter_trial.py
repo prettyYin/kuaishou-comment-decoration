@@ -190,6 +190,16 @@ def composite(frame, top, prediction, alpha):
     cv2.blendLinear(patch, band, alpha, 1-alpha, band)
 
 
+def check_video(path, expected):
+    capture = cv2.VideoCapture(str(path))
+    try:
+        actual = tuple(round(capture.get(key)) for key in (3, 4, 7))
+        if actual != expected:
+            raise ValueError(f"Incomplete {path.name}: {actual}")
+    finally:
+        capture.release()
+
+
 def encode(args, files, first, fps, full_height, mask, predictions):
     """Keep the original outside the stencil. Both outputs use the same shot audio."""
     h, w = mask.shape
@@ -217,6 +227,9 @@ def encode(args, files, first, fps, full_height, mask, predictions):
                 raise RuntimeError("Shot encode failed")
     finally:
         capture.release()
+    check_video(full, (w, full_height, len(predictions)))
+    if args.shot_only:
+        return
     cmd = [*common]
     filters = []
     for i, path in enumerate([*files, full]):
@@ -226,14 +239,7 @@ def encode(args, files, first, fps, full_height, mask, predictions):
     stack = args.out / "comparison.mp4"
     subprocess.run([*cmd, "-filter_complex", ";".join(filters), "-map", "[out]", "-map", "2:a:0?",
                     *codec, stack], check=True)
-    for path, expected_height in ((full, full_height), (stack, 3*h)):
-        capture = cv2.VideoCapture(str(path))
-        try:
-            actual = tuple(round(capture.get(key)) for key in (3, 4, 7))
-            if actual != (w, expected_height, len(predictions)):
-                raise ValueError(f"Incomplete {path.name}: {actual}")
-        finally:
-            capture.release()
+    check_video(stack, (w, 3*h, len(predictions)))
 
 
 def main():
@@ -249,6 +255,8 @@ def main():
     parser.add_argument("--radius", type=int, choices=(2, 3, 4, 5), default=3)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--shot-only", action="store_true",
+                        help="Time the playable shot only, skipping the raw predictions and comparison reel")
     args = parser.parse_args()
     if args.iters <= 0 or args.batch <= 0:
         parser.error("--iters and --batch must be positive")
@@ -285,7 +293,8 @@ def main():
     with torch.inference_mode():
         predictions = restore(images, mask, models, args, times)
     times["inference"] = perf_counter()-start
-    np.save(args.out/"prediction.npy", predictions)
+    if not args.shot_only:
+        np.save(args.out/"prediction.npy", predictions)
     cv2.imwrite(str(args.out/"mask.png"), mask)
     start = perf_counter()
     encode(args, clips, first, fps, full_height, mask, predictions)
@@ -296,7 +305,7 @@ def main():
                   start_frame=first, end_frame=end, fps=round(fps), top=args.top, height=args.height,
                   input_width=predictions.shape[2], input_height=predictions.shape[1], engine="propainter",
                   baseline=original["engine"], prior_dirs=[folder.name for folder in (args.v1, args.v2)],
-                  radius=args.radius, iters=args.iters, batch=args.batch,
+                  radius=args.radius, iters=args.iters, batch=args.batch, shot_only=args.shot_only,
                   device=torch.cuda.get_device_name() if args.device == "cuda" else "CPU",
                   peak_mib=round(torch.cuda.max_memory_allocated()/2**20) if args.device == "cuda" else 0,
                   times={k: round(v, 3) for k, v in times.items()})

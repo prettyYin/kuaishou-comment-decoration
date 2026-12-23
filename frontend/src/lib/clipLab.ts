@@ -80,6 +80,9 @@ export interface CleanTrial {
   input_width: number;
   input_height: number;
   times: { inference: number; total: number };
+  device: string | null;
+  peak_mib: number | null;
+  reference: CloudJob | null;
 }
 export interface CloudJob extends ClipExport {
   timing: { duration_s: number | null; cloud_s: number | null; total_s: number | null } | null;

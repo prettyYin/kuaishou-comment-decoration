@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle, Maximize, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from "lucide-react";
+import { Download, LoaderCircle, Maximize, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from "lucide-react";
 import { clipApi, type CleanTrial, type CloudJob, type ClipDetail } from "@/lib/clipLab";
+import { useAuth } from "@/lib/auth";
+import { PERMS } from "@/lib/permissions";
 import { frameAt, frameTime, timecode } from "./reviewClock";
 
 function duration(seconds: number) {
@@ -28,19 +30,21 @@ interface Props {
   shot: number;
   trial?: CleanTrial;
   cloud?: CloudJob;
+  initialCloud?: boolean;
   initialFrame: number;
   onDismiss: () => void;
 }
 
 function DetailZoom({ video }: { video: HTMLVideoElement }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const point = useRef({ x: .5, y: .5 });
   useEffect(() => {
     const el = canvas.current!;
     const ctx = el.getContext("2d");
     if (!ctx) return;
-    let x = .5, y = .5;
     function draw() {
       if (video.readyState < 2) return;
+      const { x, y } = point.current;
       const w = video.videoWidth, h = video.videoHeight;
       if (el.width !== w || el.height !== h) {
         el.width = w;
@@ -50,14 +54,15 @@ function DetailZoom({ video }: { video: HTMLVideoElement }) {
     }
     function pan(event: PointerEvent) {
       const rect = el.getBoundingClientRect();
-      x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-      y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+      point.current.x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+      point.current.y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
       draw();
     }
     let callback = 0;
     function update() {
       draw();
       callback = video.requestVideoFrameCallback(update);
+    draw();
     }
     update();
     video.addEventListener("seeked", draw);
@@ -71,32 +76,13 @@ function DetailZoom({ video }: { video: HTMLVideoElement }) {
   return <canvas ref={canvas} aria-hidden="true" title="移动指针查看细节" />;
 }
 
-export function TrialPlayer({ source, shot, trial, cloud, initialFrame, onDismiss }: Props) {
-  const cloudId = cloud?.id;
-  const dialog = useRef<HTMLDialogElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+function useTrialMedia(enabled: boolean, source: ClipDetail, cloudId?: number) {
   const video = useRef<HTMLVideoElement>(null);
   const [url, setUrl] = useState("");
   const [failed, setFailed] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [zoom, setZoom] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const start = source.cuts[shot-2] ?? 0;
-  const end = source.cuts[shot-1] ?? source.frame_count;
-  const last = end - start - 1;
-  const [frame, setFrame] = useState(() => initialFrame >= start && initialFrame < end ? initialFrame - start : 0);
-  const ratio = source.width / source.height;
-  const label = (trial ? "ProPainter" : "火山引擎") + " · 第 " + shot + " 镜";
-
   useEffect(() => {
-    const box = dialog.current!;
-    box.showModal();
-    panel.current?.focus();
-    return () => box.close();
-  }, []);
-
-  useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let file = "";
     const request = cloudId ? clipApi.cleanPreview(cloudId, controller.signal)
@@ -112,7 +98,40 @@ export function TrialPlayer({ source, shot, trial, cloud, initialFrame, onDismis
       controller.abort();
       if (file) URL.revokeObjectURL(file);
     };
-  }, [source.id, source.version, cloudId, attempt]);
+  }, [enabled, source.id, source.version, cloudId, attempt]);
+  return { video, url, failed, setFailed, retry() {
+    setUrl("");
+    setFailed(false);
+    setAttempt(n => n + 1);
+  } };
+}
+
+export function TrialPlayer({ source, shot, trial, cloud, initialCloud, initialFrame, onDismiss }: Props) {
+  const { can } = useAuth();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const local = useTrialMedia(!!trial, source);
+  const remote = useTrialMedia(!!cloud, source, cloud?.id);
+  const [useCloud, setUseCloud] = useState(initialCloud ?? !trial);
+  const active = useCloud ? remote : local;
+  const { video, url, failed, setFailed } = active;
+  const [muted, setMuted] = useState(false);
+  const [zoom, setZoom] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const start = source.cuts[shot-2] ?? 0;
+  const end = source.cuts[shot-1] ?? source.frame_count;
+  const last = end - start - 1;
+  const [frame, setFrame] = useState(() => initialFrame >= start && initialFrame < end ? initialFrame - start : 0);
+  const ratio = source.width / source.height;
+  const engine = useCloud ? "AI MediaKit" : "ProPainter";
+  const label = engine + " · 第 " + shot + " 镜";
+
+  useEffect(() => {
+    const box = dialog.current!;
+    box.showModal();
+    panel.current?.focus();
+    return () => box.close();
+  }, []);
 
   function ms(offset: number) {
     return frameTime(source, start + offset) - frameTime(source, start);
@@ -124,13 +143,21 @@ export function TrialPlayer({ source, shot, trial, cloud, initialFrame, onDismis
   }
 
   function seek(target: number) {
-    const item = video.current;
-    if (!item) return;
     const next = Math.max(0, Math.min(last, target));
-    item.pause();
     setPlaying(false);
-    item.currentTime = (ms(next) + ms(next + 1)) / 2000;
+    const time = (ms(next) + ms(next + 1)) / 2000;
+    for (const item of [local.video.current, remote.video.current]) {
+      if (!item) continue;
+      item.pause();
+      if (item.readyState && Math.abs(item.currentTime - time) > .0005) item.currentTime = time;
+    }
     setFrame(next);
+  }
+
+  function switchTo(next: boolean) {
+    if (next === useCloud) return;
+    seek(playing ? current() : frame);
+    setUseCloud(next);
   }
 
   function toggle() {
@@ -157,24 +184,33 @@ export function TrialPlayer({ source, shot, trial, cloud, initialFrame, onDismis
     }}>
     <div ref={panel} className="clip-trial-panel" tabIndex={-1}>
       <header>
-        <h2>{label}</h2>
+        {trial && cloud ? <>
+          <h2>第 {shot} 镜</h2>
+          <div className="clip-view-switch" role="group" aria-label="切换同帧试片">
+            <button type="button" aria-pressed={!useCloud} onClick={() => switchTo(false)}>ProPainter</button>
+            <button type="button" aria-pressed={useCloud} onClick={() => switchTo(true)}>AI MediaKit</button>
+          </div>
+        </> : <h2>{label}</h2>}
+        {url && can(PERMS.CLIP_LAB_EXPORT) && <a href={url} className="clip-icon" title="下载当前试片"
+          aria-label="下载当前试片" download={source.original_name.replace(/\.[^.]+$/, "") + "_第" + shot + "镜_" + engine + ".mp4"}>
+          <Download size={15} /></a>}
         <button type="button" className="clip-icon" aria-label="关闭试片" onClick={onDismiss}><X size={17} /></button>
       </header>
       <div className="clip-trial-stage">
-        {failed ? <button type="button" className="clip-link" onClick={() => {
-          setUrl("");
-          setZoom(false);
-          setPlaying(false);
-          setFailed(false);
-          setAttempt(n => n + 1);
-        }}>试片加载失败，点击重试</button> : !url ? <LoaderCircle className="animate-spin" aria-label="正在加载试片" /> :
-          <button type="button" className="clip-trial-film" style={{ width: `min(100%, ${ratio * 100}cqh)`, aspectRatio: ratio }}
+        {failed ? <button type="button" className="clip-link" onClick={active.retry}>试片加载失败，点击重试</button>
+          : !url && <LoaderCircle className="animate-spin" aria-label="正在加载试片" />}
+        <button type="button" className="clip-trial-film"
+            style={{ width: `min(100%, ${ratio * 100}cqh)`, aspectRatio: ratio, display: unavailable ? "none" : undefined }}
             aria-label={playing ? "暂停试片" : "播放试片"} onClick={toggle}>
-            <video ref={video} key={url} src={url} playsInline muted={muted} onError={() => setFailed(true)}
-              onLoadedMetadata={() => seek(frame)} onTimeUpdate={() => { if (playing) setFrame(current()); }}
-              onPlay={() => setPlaying(true)} onEnded={() => { setPlaying(false); setFrame(last); }} />
+            {[local, remote].map((media, index) => media.url && <video ref={media.video} key={index}
+              style={{ display: media === active ? "block" : "none" }} src={media.url} playsInline
+              muted={muted || media !== active} onError={() => media.setFailed(true)}
+              onLoadedMetadata={e => { e.currentTarget.currentTime = (ms(frame) + ms(frame+1)) / 2000; }}
+              onTimeUpdate={() => { if (playing && media === active) setFrame(current()); }}
+              onPlay={() => { if (media === active) setPlaying(true); }}
+              onEnded={() => { if (media === active) seek(last); }} />)}
             {zoom && video.current && <DetailZoom video={video.current} />}
-          </button>}
+        </button>
       </div>
       <footer>
         <input type="range" className="clip-slider" min={0} max={last} step={1} aria-label="试片进度" disabled={unavailable}
@@ -199,11 +235,11 @@ export function TrialPlayer({ source, shot, trial, cloud, initialFrame, onDismis
             onClick={() => void (document.fullscreenElement === panel.current
               ? document.exitFullscreen() : panel.current?.requestFullscreen())?.catch(() => {})}><Maximize size={15} /></button>}
         </div>
-        {cloud?.timing && <div className="clip-trial-stats" title="总用时含本机准备和传输。费用按精细化版每分钟 1 元估算，实际以账单为准。">
+        {useCloud && cloud?.timing && <div className="clip-trial-stats" title="总用时含本机准备和传输。费用按精细化版每分钟 1 元估算，实际以账单为准。">
           <span>AI MediaKit</span><span>{cloudSummary(cloud)}</span>
         </div>}
-        {trial && <div className="clip-trial-stats">
-          <span>ProPainter · {trial.input_width} × {trial.input_height}</span>
+        {!useCloud && trial && <div className="clip-trial-stats">
+          <span>{trial.device?.replace("NVIDIA GeForce ", "") || "ProPainter"} · {trial.input_width} × {trial.input_height}</span>
           <span>推理 {duration(trial.times.inference)}　总用时 {duration(trial.times.total)}</span>
         </div>}
       </footer>
