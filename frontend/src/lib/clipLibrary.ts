@@ -19,11 +19,17 @@ export interface Asset {
   usage_count: number;
   has_children: boolean;
   portrait: boolean;
+  groups: string[];
+  segment: number | null;
+  has_profile: boolean;
+  continuous: boolean;
 }
 
 export interface AssetDetail {
   item: Asset;
   children: Asset[];
+  segments: Asset[];
+  actions: string[];
   matched_children: number[];
   parent: Asset | null;
   boundaries_ms: number[];
@@ -32,6 +38,12 @@ export interface AssetDetail {
 export interface Related {
   same_origin: Asset[];
   alternatives: Asset[][];
+}
+
+export interface Candidates {
+  items: Asset[];
+  reason: string | null;
+  requires: string[];
 }
 
 export interface LibraryImport {
@@ -50,16 +62,22 @@ export const library = {
   imports: (params: Record<string, number | undefined>, signal: AbortSignal) =>
     apiRequest<LibraryImport[]>(base + "/imports", { params, signal }),
   retry: (ids: number[]) => api.post<{ queued: number }>(base + "/imports/retry", { ids }),
-  detail: (id: number, search: string, signal: AbortSignal) =>
-    apiRequest<AssetDetail>(base + "/" + id, { params: { search }, signal }),
+  detail: (item: Asset, search: string, signal: AbortSignal) =>
+    apiRequest<AssetDetail>(base + "/" + item.id, { params: { search, segment: item.segment ?? undefined }, signal }),
+  candidates: (item: Asset, keep: boolean, local: boolean, required: string, signal: AbortSignal) =>
+    apiRequest<Candidates>(base + "/" + item.id + "/candidates", {
+      params: { keep_others: keep, local, required, segment: item.segment ?? undefined }, signal,
+    }),
   related: (id: number, keep: boolean, signal: AbortSignal) =>
     apiRequest<Related>(base + "/" + id + "/related", { params: { keep_others: keep }, signal }),
-  media: (id: number, part: "cover" | "preview", signal: AbortSignal) =>
-    apiRequest<Blob>(base + "/" + id + "/" + part, { binary: true, signal }),
-  async download(id: number) {
+  media: (item: Asset, part: "cover" | "preview", signal: AbortSignal) =>
+    apiRequest<Blob>(base + "/" + item.id + "/" + part, {
+      params: { segment: item.segment ?? undefined }, binary: true, signal,
+    }),
+  async download(item: Asset) {
     let disposition = "";
-    const file = await apiRequest<Blob>(base + "/" + id + "/exports", {
-      method: "POST", binary: true,
+    const file = await apiRequest<Blob>(base + "/" + item.id + "/exports", {
+      method: "POST", params: { segment: item.segment ?? undefined }, binary: true,
       onHeaders: headers => { disposition = headers.get("Content-Disposition") ?? ""; },
     });
     const utf8 = disposition.match(/filename\*=utf-8''([^;]+)/i);

@@ -70,10 +70,20 @@ class ClipAsset(Base, TimestampMixin, SoftDeleteMixin):
     name_key: Mapped[str] = mapped_column(String(64))
     category: Mapped[str] = mapped_column(String(80))
     subtype: Mapped[str | None] = mapped_column(String(80))
+    # Approved use, constraints and exact reusable subranges. No user edits are training data.
+    profile: Mapped[dict | None] = mapped_column(JSON)
     person: Mapped[str | None] = mapped_column(String(64))
     family_key: Mapped[str | None] = mapped_column(String(40))
     origin_key: Mapped[str | None] = mapped_column(String(40))
     origin_candidates: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class ClipAssetGroup(Base):
+    __tablename__ = "clip_asset_groups"
+    __table_args__ = (Index("ix_clip_group_assets", "group_name", "asset_id"), MYSQL_TABLE_ARGS)
+
+    asset_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_assets.id"), primary_key=True)
+    group_name: Mapped[str] = mapped_column(String(80), primary_key=True)
 
 
 class ClipAssetMember(Base):

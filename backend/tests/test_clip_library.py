@@ -160,8 +160,9 @@ def test_search_export_reopen_retry_and_scope(scene, db_session, client, tmp_pat
     assert client.get(URL, headers=op).json()["total"] == 0
     assert client.get(URL+"/imports", headers=op).json() == []
     assert client.post(URL+"/imports/retry", json={"ids":[record.id]}, headers=op).status_code == 404
-    for suffix in ("", "/preview", "/cover", "/related"):
+    for suffix in ("", "/preview", "/cover", "/related", "/candidates", "/preview?segment=0"):
         assert client.get(url + suffix, headers=op).status_code == 404
+    assert client.post(URL+"/plan", headers=op, json={"ids": [item["id"]]}).status_code == 404
     assert client.post(url+"/exports", headers=op).status_code == 404
     user = db.scalar(select(User).where(User.username == "operator_test"))
     user.brands.append(db.get(Brand, s.brand_id))
@@ -172,6 +173,57 @@ def test_search_export_reopen_retry_and_scope(scene, db_session, client, tmp_pat
     db.get(BrandSpu, s.spu_id).is_active = False
     db.commit()
     assert client.get(url+"/preview", headers=h).status_code == 404
+
+
+def test_catalog_partial_groups_segments_and_reimport(scene, db_session, client, tmp_path,
+                                                     monkeypatch, ffmpeg, super_admin_headers):
+    from app.models import ClipAssetAction
+    from scripts.clip_actions import build
+
+    s, rev = scene
+    db, h = db_session, super_admin_headers
+    info = sample(ffmpeg, tmp_path, s, rev)
+    ready(db, tmp_path, s, rev, info, None)
+    monkeypatch.setattr(clip_actions, "material_units", lambda *_: [])
+    monkeypatch.setattr(clip_actions, "samples", lambda *_: [])
+    assert run(db).count == 4
+    before = list(db.scalars(select(ClipAsset.id).order_by(ClipAsset.first_shot)))
+    fields = dict(source_id=s.id, version=rev.version, category="彩妆演示", uses=["彩妆"])
+    rows = [dict(fields, first_shot=n, last_shot=n, name="动作", kind="shot") for n in range(1, 5)]
+    rows[-1].update(name="涂唇妆_转场_成妆", groups=["妆效展示"], spans=[
+        dict(start=282, end=303, name="涂唇妆", uses=["唇妆"]),
+        dict(start=303, end=316, name="转场"),
+        dict(start=316, end=474, name="成妆", uses=["成妆"])])
+    rows.append(dict(fields, first_shot=3, last_shot=4, name="动作_涂唇妆", kind="demo", end_frame=303))
+    path = tmp_path / "training.json"
+    path.write_text(json.dumps(dict(brand_id=s.brand_id, spu_id=s.spu_id, catalog=rows)))
+    build(path, db)
+    assert run(db).count == 5
+    result = client.get(URL, headers=h, params={"category": "妆效展示"}).json()
+    assert result["total"] == 1 and result["items"][0]["id"] == before[-1]
+    group = db.scalar(select(ClipAsset).where(ClipAsset.kind == "demo"))
+    assert group.slices[-1][2] == 303
+    assert list(db.scalars(select(ClipAssetAction.action).where(
+        ClipAssetAction.asset_id == group.id).order_by(ClipAssetAction.position))) == ["动作", "涂唇妆"]
+    children = client.get(f"{URL}/{group.id}", headers=h).json()["children"]
+    assert children[-1]["segment"] == 0 and children[-1]["duration_ms"] == 700
+    url = f"{URL}/{before[-1]}"
+    assert [i["segment"] for i in client.get(url, headers=h).json()["segments"]] == [0, 2]
+    assert client.get(url + "/preview?segment=1", headers=h).status_code == 404
+    assert client.get(url + "/preview?segment=0", headers=h).is_success
+    assert client.post(url + "/exports?segment=-1", headers=h).status_code == 404
+    response = client.post(url + "/exports?segment=0", headers=h)
+    assert response.is_success and "_片段1.mp4" in unquote(response.headers["content-disposition"])
+    video = tmp_path / "segment.mp4"
+    video.write_bytes(response.content)
+    assert _decoded_colors(ffmpeg, video) == _decoded_colors(ffmpeg, tmp_path / s.storage_key)[282:303]
+    assert client.get(f"{URL}/{before[0]}/candidates?keep_others=false", headers=h).json()["items"]
+    assert client.post(URL + "/plan", headers=h, json={"ids": before}).json()["status"] == "unchanged"
+    assert client.post(URL + "/plan", headers=h, json={"ids": [group.id, before[-1]]}).status_code == 400
+    allocations = list(db.scalars(select(ClipNameAllocation)))
+    build(path, db)
+    assert run(db).count == 5
+    assert len(list(db.scalars(select(ClipNameAllocation)))) == len(allocations) == 9
 
 
 def test_lazy_claim_and_stale_publisher(scene, db_session):

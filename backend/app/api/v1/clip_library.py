@@ -11,15 +11,16 @@ from sqlalchemy.orm import aliased
 from app.api.deps import DEMO_BRAND_CODE, apply_brand_scope, assert_not_pure_viewer
 from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Importer, Reader
 from app.models import (
-    Brand, BrandSpu, ClipAsset as Asset, ClipAssetMember as Member,
+    Brand, BrandSpu, ClipAsset as Asset, ClipAssetAction as Action, ClipAssetGroup as Group, ClipAssetMember as Member,
     ClipAssetSearchTerm as Term, ClipLibraryImport as Import,
     ClipNameAllocation, ClipRevision, ClipSource,
 )
 from app.schemas.clip_lab import ClipPortraitUnit
 from app.schemas.clip_library import (
+    LibraryCandidates, LibraryDecision, LibraryPlan, LibraryPlanRequest,
     LibraryDetail, LibraryImportItem, LibraryItem, LibraryPage, LibraryRelated, LibraryRetry,
 )
-from app.services import clip_engine, clip_library, clip_library_media, clip_portraits
+from app.services import clip_candidates as candidates, clip_engine, clip_library, clip_library_media, clip_portraits
 from app.services.clip_lab_storage import media_path
 
 router = APIRouter(prefix="/clip-lab/assets", tags=["原料库"])
@@ -55,7 +56,31 @@ def _item(asset, source):
         duration_ms=asset.duration_ms, first_shot=asset.first_shot, last_shot=asset.last_shot,
         start_frame=asset.start_frame, end_frame=asset.end_frame,
         has_children=asset.kind in ("demo", "part", "kol"), portrait=bool(asset.family_key),
+        groups=(asset.profile or {}).get("groups", []), has_profile=bool(asset.profile),
+        continuous=bool((asset.profile or {}).get("scene")),
     )
+
+
+def _view(asset, segment):
+    if segment is None:
+        return candidates.View(asset)
+    for view in candidates.segments(asset):
+        if view.segment == segment:
+            return view
+    raise HTTPException(404, "无此可用动作片段")
+
+
+def _view_item(view, source):
+    item = _item(view.asset, source)
+    if view.span:
+        item.start_frame, item.end_frame = view.start, view.end
+        item.segment, item.duration_ms = view.segment, view.duration
+        item.display_name = view.span["name"]
+    return item
+
+
+def _in_group(model, category):
+    return select(Group.asset_id).where(Group.asset_id == model.id, Group.group_name == category).exists()
 
 
 def _matches(model, words):
@@ -81,7 +106,7 @@ def browse(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None
         stmt = stmt.where(Asset.source_id == source_id)
     words = _words(search)
     if category:
-        stmt = stmt.where(Asset.category == category)
+        stmt = stmt.where(_in_group(Asset, category))
     if subtype:
         stmt = stmt.where(Asset.subtype == subtype)
     parent = aliased(Asset)
@@ -92,11 +117,14 @@ def browse(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None
     if words or category or subtype:
         hidden = hidden.where(parent.kind != "kol")
         if category:
-            hidden = hidden.where(parent.category == category)
+            hidden = hidden.where(_in_group(parent, category))
         if subtype:
             hidden = hidden.where(parent.subtype == subtype)
         if words:
             hidden = hidden.where(_matches(parent, words))
+    else:
+        # A partial combination can overlap another child of a retained recommendation.
+        stmt = stmt.where(or_(Asset.original.is_(False), Asset.kind.in_(("kol", "one_take"))))
     stmt = stmt.where(~hidden.exists())
     if words:
         stmt = stmt.where(_matches(Asset, words))
@@ -134,9 +162,55 @@ def retry(payload: LibraryRetry, user: Importer, db: DB) -> dict[str, int]:
     return {"queued": result.rowcount}
 
 
-@router.get("/{asset_id}")
-def detail(asset_id: int, user: Reader, db: DB, search: str = Query("", max_length=160)) -> LibraryDetail:
+def _pool(db, user, source):
+    rows = db.execute(_scope(db, user, Asset, source.brand_id, source.spu_id).where(
+        Asset.active.is_(True), Asset.kind.in_(("shot", "part", "demo")))).all()
+    return candidates.Pool(a for a, _ in rows), {s.id: s for _, s in rows}
+
+
+@router.post("/plan")
+def plan(payload: LibraryPlanRequest, user: Reader, db: DB) -> LibraryPlan:
+    rows = db.execute(_scope(db, user).where(Asset.id.in_(payload.ids), Asset.active.is_(True))).all()
+    if len(rows) != len(payload.ids):
+        raise HTTPException(404, "原料重复、不存在或无权访问")
+    lookup = {a.id: a for a, _ in rows}
+    assets = [lookup[i] for i in payload.ids]
+    ordered = sorted(assets, key=lambda a: a.start_frame)
+    if (len({a.source_id for a in assets}) != 1 or any(a.family_key or a.kind not in ("shot", "part", "demo")
+            for a in assets) or any(l.end_frame > r.start_frame for l, r in zip(ordered, ordered[1:]))):
+        raise HTTPException(400, "请选择同一成片中互不重叠的普通原料")
+    pool, sources = _pool(db, user, rows[0][1])
+    choices = candidates.plan(pool, [candidates.View(a) for a in assets])
+    decisions = [LibraryDecision(asset_id=a.id, reason=reason,
+                 replacement=_view_item(v, sources[v.asset.source_id]) if v else None)
+                 for a, (v, reason) in zip(assets, choices)]
+    count = sum(d.replacement is not None for d in decisions)
+    return LibraryPlan(decisions=decisions, replaced=count,
+                       status="ready" if count == len(assets) else "partial" if count else "unchanged")
+
+
+@router.get("/{asset_id}/candidates")
+def replacements(asset_id: int, user: Reader, db: DB, keep_others: bool = True,
+                 segment: int | None = None, local: bool | None = None,
+                 required: str = "", duration_ms: int | None = None) -> LibraryCandidates:
     asset, source = _one(db, user, asset_id)
+    if not asset.active or asset.family_key or asset.kind not in ("shot", "part", "demo"):
+        raise HTTPException(409, "该素材不支持普通动作替换")
+    if len(required) > 160 or (duration_ms is not None and not 0 < duration_ms <= 3600000):
+        raise HTTPException(400, "口播要求或时长无效")
+    target = _view(asset, segment)
+    pool, sources = _pool(db, user, source)
+    local = bool(target.profile.get("scene")) if local is None else local
+    matches = pool.find(target, keep=keep_others, local=local, required=_words(required), duration=duration_ms)
+    return LibraryCandidates(items=[_view_item(v, sources[v.asset.source_id]) for v in matches.choices],
+                             reason=matches.reason, requires=sorted(target.field("requires")))
+
+
+@router.get("/{asset_id}")
+def detail(asset_id: int, user: Reader, db: DB, search: str = Query("", max_length=160),
+           segment: int | None = None) -> LibraryDetail:
+    asset, source = _one(db, user, asset_id)
+    view = _view(asset, segment)
     scoped = _scope(db, user).where(Asset.source_id == source.id)
     members = scoped.join(Member, Member.child_id == Asset.id).where(Member.parent_id == asset.id)
     children = db.execute(members.order_by(Member.position)).all()
@@ -148,16 +222,30 @@ def detail(asset_id: int, user: Reader, db: DB, search: str = Query("", max_leng
     rev = db.get(ClipRevision, asset.revision_id)
     try:
         times = clip_library_media.clock(clip_engine._load_index(media_path(source.work_key)))
-        boundaries = [asset.start_frame, *(n for n in rev.cuts if asset.start_frame < n < asset.end_frame),
-                      asset.end_frame]
+        boundaries = [view.start, *(n for n in rev.cuts if view.start < n < view.end), view.end]
         # An adjusted single unit may span two review files, but it has one script interval.
         if asset.first_shot == asset.last_shot:
-            boundaries = [asset.start_frame, asset.end_frame]
+            boundaries = [view.start, view.end]
         clock = [times[n] for n in boundaries]
     except (OSError, IndexError, KeyError, ValueError, clip_engine.ClipEngineError):
         raise HTTPException(409, "原料帧索引暂不可用") from None
-    return LibraryDetail(item=_item(asset, source), children=[_item(*row) for row in children],
-                         matched_children=matched, parent=_item(*parent) if parent else None, boundaries_ms=clock)
+    child_items = []
+    for child, src in children:
+        if child.end_frame > view.end:
+            clipped = next((p for p in candidates.segments(child)
+                            if p.start == child.start_frame and p.end == view.end), None)
+            if not clipped:
+                raise HTTPException(409, "组合动作区间不一致")
+            child_items.append(_view_item(clipped, src))
+        else:
+            child_items.append(_item(child, src))
+    owner = _item(asset, source) if view.span else _item(*parent) if parent else None
+    parts = [] if view.span else [_view_item(p, source) for p in candidates.segments(asset)]
+    actions = list(db.scalars(select(Action.action).where(
+        Action.asset_id == asset.id, Action.start_frame < view.end, Action.end_frame > view.start
+    ).order_by(Action.position))) if asset.kind == "shot" else []
+    return LibraryDetail(item=_view_item(view, source), children=child_items, segments=parts, actions=actions,
+                         matched_children=matched, parent=owner, boundaries_ms=clock)
 
 
 @router.get("/{asset_id}/related")
@@ -209,16 +297,19 @@ def cover(asset_id: int, user: Reader, db: DB) -> FileResponse:
 
 
 @router.get("/{asset_id}/preview")
-def preview(asset_id: int, user: Reader, db: DB) -> FileResponse:
-    return _file(db, *_one(db, user, asset_id), "preview")
+def preview(asset_id: int, user: Reader, db: DB, segment: int | None = None) -> FileResponse:
+    asset, source = _one(db, user, asset_id)
+    return _file(db, _view(asset, segment).media(), source, "preview")
 
 
 @router.post("/{asset_id}/exports")
-def export(asset_id: int, user: Exporter, db: DB) -> FileResponse:
+def export(asset_id: int, user: Exporter, db: DB, segment: int | None = None) -> FileResponse:
     asset, source = _one(db, user, asset_id)
     if asset.kind == "fragment":
         raise HTTPException(409, "1～3 帧独立残片仅供核对")
     number = db.get(ClipNameAllocation, (asset.id, asset.name_key))
     if not number:
         raise HTTPException(409, "原料尚未分配编号")
-    return _file(db, asset, source, "export", f"{number.prefix}_{number.serial:08d}.mp4")
+    view = _view(asset, segment)
+    suffix = "" if segment is None else f"_片段{segment+1}"
+    return _file(db, view.media(), source, "export", f"{number.prefix}_{number.serial:08d}{suffix}.mp4")

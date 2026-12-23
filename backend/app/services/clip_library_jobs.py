@@ -58,7 +58,7 @@ def _inputs(db, source, revision):
     originals = ranges if current else []
     files = [(_stamp(clip_originals.asset_path(source, r)), r.kind) for r in originals]
     fingerprint = hashlib.sha256(repr((
-        source.version, revision.id, protection, labels, files,
+        "catalog-v1", source.version, revision.id, protection, labels, files,
         [(j.id, j.updated_at, _clean_stamps(j, source, revision)) for j in jobs],
         _stamp(media_path(source.work_key) / "index.json"),
         _stamp(clip_actions.examples_path(source.brand_id, source.spu_id)),

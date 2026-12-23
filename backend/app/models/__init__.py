@@ -12,7 +12,7 @@ from app.models.auth import (
 from app.models.base import Base, BigIntFK, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, utcnow_naive
 from app.models.clip_lab import ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload
 from app.models.clip_library import (
-    ClipAsset, ClipAssetAction, ClipAssetMember, ClipAssetSearchTerm,
+    ClipAsset, ClipAssetAction, ClipAssetGroup, ClipAssetMember, ClipAssetSearchTerm,
     ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter,
 )
 from app.models.live import (
@@ -71,6 +71,7 @@ __all__ = [
     "ClipUpload",
     "ClipAsset",
     "ClipAssetAction",
+    "ClipAssetGroup",
     "ClipAssetMember",
     "ClipAssetSearchTerm",
     "ClipLibraryImport",

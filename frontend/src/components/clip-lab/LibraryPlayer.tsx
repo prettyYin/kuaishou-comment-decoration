@@ -5,7 +5,7 @@ import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi } from "@/lib/clipLab";
-import { library, type Asset, type AssetDetail, type Related } from "@/lib/clipLibrary";
+import { library, type Asset, type AssetDetail, type Candidates, type Related } from "@/lib/clipLibrary";
 import { indexScript } from "./shotScript";
 
 export function duration(item: Asset) {
@@ -25,7 +25,7 @@ export function DownloadAsset({ item, compact = false }: { item: Asset; compact?
   if (item.kind === "fragment") return <span className="text-xs theme-text-muted">残片仅供核对</span>;
   async function save() {
     setPending(true);
-    try { await library.download(item.id); }
+    try { await library.download(item); }
     catch (e) { showToast(e instanceof Error ? e.message : "导出失败", "error"); }
     finally { setPending(false); }
   }
@@ -47,14 +47,14 @@ export function AssetMedia({ item, player = false }: { item: Asset; player?: boo
     let src = "";
     setUrl("");
     setError("");
-    library.media(item.id, player ? "preview" : "cover", controller.signal).then(file => {
+    library.media(item, player ? "preview" : "cover", controller.signal).then(file => {
       if (!controller.signal.aborted) {
         src = URL.createObjectURL(file);
         setUrl(src);
       }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message || "加载媒体失败"); });
     return () => { controller.abort(); if (src) URL.revokeObjectURL(src); };
-  }, [item.id, player, retry]);
+  }, [item.id, item.segment, player, retry]);
   if (player) {
     if (error) return <button className="text-sm text-white/80 px-6" onClick={() => setRetry(n => n + 1)}>
       {error} · 重新加载</button>;
@@ -124,13 +124,52 @@ function Relatives({ item, select }: { item: Asset; select: (a: Asset) => void }
   </section>;
 }
 
+function Alternatives({ item, select }: { item: Asset; select: (a: Asset) => void }) {
+  const [keep, setKeep] = useState(true);
+  const [local, setLocal] = useState(item.continuous);
+  const [input, setInput] = useState("");
+  const [required, setRequired] = useState("");
+  const [data, setData] = useState<Candidates>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setData(undefined);
+    setError("");
+    library.candidates(item, keep, local, required, ctrl.signal).then(res => {
+      if (!ctrl.signal.aborted) setData(res);
+    }).catch(e => { if (!ctrl.signal.aborted) setError(e.message); });
+    return () => ctrl.abort();
+  }, [item, keep, local, required]);
+  return <section className="space-y-3 mt-5">
+    <div className="flex gap-2 justify-between flex-wrap items-center">
+      <h3 className="font-semibold text-sm">替换候选{data && " · " + data.items.length}</h3>
+      <label className="flex gap-2 text-xs items-center"><input type="checkbox" checked={keep}
+        onChange={e => setKeep(e.target.checked)} />避开本片已用画面</label>
+    </div>
+    {item.continuous && <label className="flex gap-2 text-xs items-center"><input type="checkbox"
+      checked={local} onChange={e => setLocal(e.target.checked)} />组内局部替换，保持相邻画面连贯</label>}
+    <form className="flex gap-2" onSubmit={e => { e.preventDefault(); setRequired(input.trim()); }}>
+      <input aria-label="额外口播要求" type="search" className="theme-input flex-1 min-w-0 text-sm h-9 rounded-lg px-2"
+        placeholder="口播明确要求，如 眼下 刷头" maxLength={160}
+        value={input} onChange={e => { setInput(e.target.value); if (!e.target.value) setRequired(""); }} />
+      <button className="theme-btn-secondary px-3 rounded-lg text-sm">筛选</button>
+    </form>
+    <p className="theme-text-muted text-xs">按原速覆盖 {duration(item)}，不限镜头数
+      {data && data.requires.length > 0 && " · 须有" + data.requires.join("、")}</p>
+    {error && <p className="text-sm theme-text-muted">{error}</p>}
+    {!data && !error && <p className="text-sm theme-text-muted">正在匹配素材…</p>}
+    {data?.reason && <p className="text-sm theme-text-muted">保留原镜 · {data.reason}</p>}
+    {data?.items.map(a => <AssetRow key={a.id + "/" + a.segment} item={a} select={select} />)}
+  </section>;
+}
+
 function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asset) => void; search: string }) {
   const [detail, setDetail] = useState<AssetDetail>();
   const [error, setError] = useState("");
   const [script, setScript] = useState("");
   useEffect(() => {
     const ctrl = new AbortController();
-    library.detail(item.id, search, ctrl.signal).then(data => {
+    library.detail(item, search, ctrl.signal).then(data => {
       if (ctrl.signal.aborted) return;
       setDetail(data);
       clipApi.script(item.source_id, ctrl.signal).then(result => {
@@ -140,7 +179,7 @@ function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asse
       }).catch(() => { /* Silent sources and disabled transcription have no dialogue. */ });
     }).catch(e => { if (!ctrl.signal.aborted) setError(e.message); });
     return () => ctrl.abort();
-  }, [item.id, item.source_id, search]);
+  }, [item, search]);
   return <div className="grid gap-5 md:grid-cols-[minmax(240px,0.85fr)_minmax(300px,1fr)]">
     <div className="rounded-2xl bg-black h-[42vh] md:h-[62vh] flex justify-center items-center overflow-hidden">
       <AssetMedia item={item} player />
@@ -153,21 +192,30 @@ function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asse
       <p className="mt-3 text-xs theme-text-muted break-all">{item.original_name}</p>
       <div className="flex flex-wrap gap-2 text-xs mt-3">
         <span className="badge-slate px-2 py-1 rounded-lg">{item.original ? "保留原字幕" : "已去字幕"}</span>
+        {item.groups.map(group => <span key={group} className="badge-slate px-2 py-1 rounded-lg">{group}</span>)}
         <span className="theme-text-muted py-1">裂变引用 {item.usage_count} 次</span>
       </div>
+      {detail && detail.actions.length > 0 && <p className="text-xs theme-text-muted mt-3">
+        镜内动作 · {detail.actions.join(" → ")}</p>}
       {script && <section className="mt-4 rounded-xl p-3 bg-[var(--surface-hover)]">
         <h3 className="font-medium text-xs theme-text-muted mb-1">口播稿</h3>
         <p className="text-sm leading-relaxed whitespace-pre-line">{script}</p>
       </section>}
       {error && <p className="text-sm theme-text-muted mt-4">{error}</p>}
       {detail?.parent && <button className="flex items-center text-left break-all text-sm theme-text-accent gap-1 mt-5"
-        onClick={() => select(detail.parent!)}><ArrowLeft className="shrink-0" size={15} />查看所属组合 · {detail.parent.display_name}</button>}
+        onClick={() => select(detail.parent!)}><ArrowLeft className="shrink-0" size={15} />
+        {item.segment == null ? "查看所属组合" : "查看完整单镜"} · {detail.parent.display_name}</button>}
+      {detail && detail.segments.length > 0 && <section className="mt-5">
+        <h3 className="text-sm font-semibold">可独立使用的动作 · {detail.segments.length}</h3>
+        {detail.segments.map(part => <AssetRow key={part.segment} item={part} select={select} />)}
+      </section>}
       {detail && detail.children.length > 0 && <section className="mt-5">
         <h3 className="text-sm font-semibold">组合内容 · {detail.children.length}</h3>
         {detail.children.map(child => <AssetRow key={child.id} item={child} select={select}
           matched={detail.matched_children.includes(child.id)} />)}
       </section>}
       {item.portrait && <Relatives item={item} select={select} />}
+      {item.has_profile && !item.portrait && <Alternatives item={item} select={select} />}
     </div>
   </div>;
 }
@@ -179,6 +227,6 @@ export function LibraryPlayer({ initial, search, close }: { initial: Asset; sear
     maxWidthClass="max-w-4xl">
     {history.length > 1 && <button className="theme-text-accent inline-flex gap-1 items-center text-sm mb-3"
       onClick={() => setHistory(h => h.slice(0, -1))}><ArrowLeft size={15} />返回上一条</button>}
-    <PlayerContent key={item.id} item={item} search={search} select={next => setHistory(h => [...h, next])} />
+    <PlayerContent key={item.id + "/" + item.segment} item={item} search={search} select={next => setHistory(h => [...h, next])} />
   </Modal>;
 }

@@ -13,7 +13,9 @@ import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import type { PaginatedResponse } from "@/types/api";
 
-const categories = ["全部原料", "使用演示", "爆款美好妆造", "KOL/KOC推荐", "一镜到底", "未分类"];
+const categories = ["全部原料", "使用演示", "爆款美好妆造", "产品质地展示", "产品展示", "功效测试",
+  "妆效展示", "痛点展示", "效果对比", "彩妆演示", "校色原理", "人物讲解", "情绪与态度", "开场引导",
+  "KOL/KOC推荐", "一镜到底", "未分类"];
 const states = { queued: "等待入库", processing: "正在入库", partial: "部分成功", ready: "已完成", failed: "入库失败" };
 const button = "theme-btn-secondary text-sm rounded-xl px-3 h-9 inline-flex items-center justify-center gap-1.5 disabled:opacity-40";
 const initial = { brand: null as number | null, spu: null as number | null, category: "", subtype: "",

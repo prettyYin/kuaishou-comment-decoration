@@ -12,11 +12,12 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.models import (
-    ClipAsset, ClipAssetAction, ClipAssetMember, ClipAssetSearchTerm, ClipLibraryMedia,
+    ClipAsset, ClipAssetAction, ClipAssetGroup, ClipAssetMember, ClipAssetSearchTerm, ClipLibraryMedia,
     ClipNameAllocation, ClipNameCounter, ClipRevision, ClipSource,
 )
 from app.services import clip_actions as actions
 from app.services.clip_action_names import add_library_names
+from app.services.clip_catalog import apply_catalog
 from app.services.clip_engine import RESIDUAL_FRAMES
 from app.services.clip_lab_storage import media_path
 from app.services.clip_library_media import Piece
@@ -111,7 +112,13 @@ class Entry:
     def ordered_actions(self):
         if self.children:
             for child in self.children:
-                yield from child.ordered_actions()
+                for word, a, b in child.ordered_actions():
+                    if a < self.end and b > self.start:
+                        yield word, max(a, self.start), min(b, self.end)
+        elif spans := self.data.get("profile", {}).get("spans"):
+            for part in spans:
+                for word in part["name"].split("_"):
+                    yield word, part["start"], part["end"]
         elif self.data["name"] not in (UNKNOWN, KOL, TAKE):
             for word in self.data["name"].split("_"):
                 yield word, self.start, self.end
@@ -209,6 +216,7 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
         else:
             for part in result[before:]:
                 folded[part.first] = part
+    apply_catalog(source, bounds, barriers, shots, result, folded)
     for item in protected:
         a, b = item.start_frame, item.end_frame
         if a not in originals:
@@ -271,8 +279,15 @@ def _publish_one(db, source, revision, times, item, asset, media, children):
         if child:
             db.add(ClipAssetMember(parent_id=asset.id, position=i, child_id=child.id))
     if not keep_name:
-        for model in (ClipAssetAction, ClipAssetSearchTerm):
+        for model in (ClipAssetAction, ClipAssetSearchTerm, ClipAssetGroup):
             db.execute(delete(model).where(model.asset_id == asset.id))
+        asset.profile = data.get("profile")
+        if asset.profile and asset.profile["spans"]:
+            asset.profile = dict(asset.profile, spans=[
+                dict(p, duration_ms=max(1, round(times[p["end"]] - times[p["start"]])))
+                for p in asset.profile["spans"]])
+        for group in sorted({asset.category, *(asset.profile or {}).get("groups", [])}):
+            db.add(ClipAssetGroup(asset_id=asset.id, group_name=group))
         for i, (word, a, b) in enumerate(item.ordered_actions()):
             db.add(ClipAssetAction(asset_id=asset.id, position=i, action=word, start_frame=a, end_frame=b))
         terms = [asset.category, asset.name, asset.display_name, *data.get("search_terms", [])]

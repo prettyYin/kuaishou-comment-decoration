@@ -8,13 +8,21 @@
 
 | 核对项 | 本次结果 |
 |---|---|
-| 数据库 | 在空库和本机副本验证升级、回退、再升级。本机库备份后由 `41d5be98c7a3` 升至 `b942a1d3e781`，外键检查通过，8 条开发者分组标注及原样本文件保留。MySQL 仅验证 47 张表的离线建表语句。 |
-| 实际入库 | 《12.4.7》《12.16.1》《12.18.7》分别收录 58、72、63 条。9 个已有原片段对应 6 个推荐段、3 个一镜到底。展开另有 20 个演示组、4 个卖点组、160 个单镜，共 193 个可独立引用的条目。重启后数量和编号不变。第 62 镜只复用一次原片段，历史试片未入库。 |
+| 数据库 | 在空库和本机副本验证升级、回退、再升级。本机库备份后由 `b942a1d3e781` 升至 `c3718ae021fb`，完整性及外键检查通过。8 条开发者分组标注、原样本字段、历史编号和媒体引用保留。MySQL 验证 48 张表的离线建表语句。 |
+| 实际入库 | 《12.4.7》《12.16.1》《12.18.7》分别收录 61、81、66 条。6 个推荐段、3 个一镜到底、31 个组合、6 个卖点组、160 个单镜合计 208 条。原 73 个未分类单镜均已归类。新增组合和动作片段不复制原片。 |
+| 普通原料候选 | 按推荐段直接成员展开，排除专用妆造和整段，三片分别有 18、30、18 个互不重叠的位置。单独检索有候选的位置分别为 6、11、7 个。按片内避重同时试配 6、9、5 个，其余保留。只检查已入库可用画面，未生成裂变成片。 |
 | 检索与导出 | Edge 实测品牌空状态、商品过滤、入库记录、组合和子镜导航。《12.4.7》「点涂鼻翼」命中 50～61、50～56 和 51，下载的第 51 镜为 16 帧，音画均为 0.533333 秒。「防水」只命中 50～61 及 57～61。两个词合查为 0。同名实片 17～18、23～25 分别为 5 秒、4.933333 秒，尾号 00000001 和 00000002，重启后可重复预览下载。 |
 | 爆款美好妆造 | 开发索引 16 个单元、8 组画面，四条确认原片各出现 5、2、2、1 次，另 6 个来源待核对。两种模式共检索 32 次，每种有 10 个位置可选。05 与 27 的互选、避重和三个优先候选均符合下方对照。正式页面当前只有 6 个具备媒体的单元，来源待核实的画面不参与自动候选。 |
 | 普通镜头 | [隔离测试](../../backend/tests/test_clip_library.py) 使用本机生成的带音轨样片及模拟成功任务。第 3～4 镜组合及两子镜逐帧核对为 207、15、192 帧，另测单镜先到、整片补齐、漏文件恢复、残片剔除、跨文件切点、越权、过期租约及并发编号。 |
 
 **待真实成品联调**　普通镜头尚无符合条件的已发布去字幕成品。《12.4.7》3～4 与 17～18 的实片同名对照、08～09 跨文件导出、其余 10 个妆造单元需等对应成品到位。后续检查自动入库即可。不要在原料库中发起去字幕任务或用模拟结果补位。
+
+## 2026-12-23 分类讨论结论与复核入口
+
+- Q1～Q51 已确认。执行[普通原料分类与替换](recommendation-groups.md#普通原料分类与替换)，沿用独立的爆款美好妆造规则。入库按开发样本识别，多组检索共享同一条目。候选按用途、实际动作、口播指向、连续性、时长和已确认的重复区间筛选。
+- 本机完整样本表在 `backend/data/clip-lab/action-check/examples.json`。本次新增 `catalog`，保留原动作、连续展示、卖点、妆造和边界标注。备份位于同目录 `backup-catalog-20261223/pre-deploy`。禁止用仅含新增标签的文件覆盖完整样本表。真实样本及报告均不提交。
+- 《12.16.1》62～65 继续使用原 ID，62～63 和 64～65 分为面部遮瑕、全脸底妆。72 镜保持原切点。唇妆 21 帧，暗转场 13 帧，成妆 94 帧。68～72 的彩妆组合只取到唇妆结束，共 108 帧。72～76 可从完整转场开始。两个方案不能同时占用第 72 镜。
+- 在 `backend` 下运行 `.\.venv\Scripts\python.exe -m scripts.clip_catalog_report 3 1 data/clip-lab/action-check/candidates.md`，核对每个位置、子组和未分类队列。原料不足时先看报告中的保留原因。不同口播场景、陌生画面和新商品由开发者另行确认。
 
 ## 新会话必读顺序
 
@@ -174,11 +182,11 @@
 
 - Windows 工作区 `E:\Codex Project\hongmai-studio`，分支 `feature/clip-lab`。[成片库](http://127.0.0.1:15173/clip-lab/sources) · [服务状态](http://127.0.0.1:15173/__clip_lab)。服务未启动时运行 [start_clip_lab.bat](../../start_clip_lab.bat)。已有进程运行时优先复用，避免中断另一个会话的任务。
 - 本机 SQLite 在 `backend/data/clip-lab/app.db`，默认媒体根目录为 `E:\HongMaiData`，可用 `CLIP_MEDIA_ROOT` 覆盖。使用 [pytest 隔离数据库](../../backend/tests/conftest.py) 和临时媒体目录做写入测试，迁移先在空库及副本验证。不要将真实数据、媒体、密钥、接入点文件或登录资料加入提交。
-- 服务端使用 FastAPI、SQLAlchemy 2 和 Alembic。第七阶段共有 13 张 `clip_*` 表。迁移头 [b942a1d3e781](../../backend/alembic/versions/b942a1d3e781_clip_library.py)，新增迁移前复核。注册到 [模型入口](../../backend/app/models/__init__.py) 和 [路由入口](../../backend/app/api/v1/module_routers.py)。新增表须同步 [MySQL 离线建表测试](../../backend/tests/test_challenger_security_db.py) 中的实际表数及断言。
+- 服务端使用 FastAPI、SQLAlchemy 2 和 Alembic。第七阶段共有 14 张 `clip_*` 表。迁移头 [c3718ae021fb](../../backend/alembic/versions/c3718ae021fb_clip_asset_groups.py)，新增迁移前复核。注册到 [模型入口](../../backend/app/models/__init__.py) 和 [路由入口](../../backend/app/api/v1/module_routers.py)。新增表须同步 [MySQL 离线建表测试](../../backend/tests/test_challenger_security_db.py) 中的实际表数及断言。
 - 前端使用 React、TypeScript 与 Vite。入口见 [App.tsx](../../frontend/src/App.tsx)、[Layout.tsx](../../frontend/src/components/Layout.tsx)、[成片库](../../frontend/src/pages/ClipSourcesPage.tsx) 和 [API 客户端](../../frontend/src/lib/clipLab.ts)。若新增直达路径，检查 [登录后跳转](../../frontend/src/pages/LoginPage.tsx)。
 - 两个会话共用工作区时先检查 `git status -sb`。对 [后台任务](../../backend/app/clip_worker.py) 等共享文件做局部修改，逐项检查暂存差异，只提交本会话的修改。沿用 Q81 本地阶段提交约定，不推送远端。
 
-在仓库根目录运行以下 PowerShell 命令回归。本次通过 100 项后端和 7 项前端测试，包含「爆款美好妆造」的替换检索与原料库。自动化测试中的火山接口使用模拟响应。构建输出放在独立目录，避免覆盖正在运行的站点。
+在仓库根目录运行以下 PowerShell 命令回归。本次通过 109 项后端和 7 项前端测试，包含「爆款美好妆造」的替换检索与原料库。自动化测试中的火山接口使用模拟响应。构建输出放在独立目录，避免覆盖正在运行的站点。
 
 ```powershell
 git status -sb
@@ -186,7 +194,7 @@ $env:Path = "E:\Environment\Nodejs;E:\Environment\ffmpeg\bin;" + $env:Path
 node --experimental-strip-types --test frontend/tests/shotScript.test.mjs frontend/tests/shotGroups.test.mjs
 Push-Location backend
 try {
-    .\.venv\Scripts\python.exe -m pytest -q tests/test_clip_clean.py tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_portraits.py tests/test_clip_one_take_eval.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_clip_library.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
+    .\.venv\Scripts\python.exe -m pytest -q tests/test_clip_clean.py tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_portraits.py tests/test_clip_one_take_eval.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_clip_candidates.py tests/test_clip_library.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
 } finally {
     Pop-Location
 }

@@ -23,7 +23,7 @@
 
 确认时核对答案与源片归属，冻结当前草稿的快照，只更新所选项目的指针。后续编辑从该快照派生草稿。若某处修改影响已确认的其他项目，记录复查区间，保留原答案。评估时固定当次读取的分项答案 ID。归档时禁止沿外键级联删除有引用的源片。软删除与同文件重传冲突时，仅在有权限并完成恢复后重新启用原记录。
 
-第七阶段在最初的 5 张剪辑表基础上增加 8 张[原料库表](../../backend/app/models/clip_library.py)，详见[迁移 b942a1d3e781](../../backend/alembic/versions/b942a1d3e781_clip_library.py)。下表中的文稿独立表、数据集及裂变引用表留待后续阶段。现有口播仍从成片文稿读取。
+第七阶段在最初的 5 张剪辑表基础上增加 9 张[原料库表](../../backend/app/models/clip_library.py)，详见[基础迁移](../../backend/alembic/versions/b942a1d3e781_clip_library.py)和[多组检索迁移](../../backend/alembic/versions/c3718ae021fb_clip_asset_groups.py)。下表中的文稿独立表、数据集及裂变引用表留待后续阶段。现有口播仍从成片文稿读取。
 
 | 对象 | 设计 |
 |---|---|
@@ -33,6 +33,7 @@
 | `clip_asset_members`、`clip_asset_search_terms` | 直接成员按位置引用，整组经卖点组连接单镜。检索词向上聚合，卖点只标在对应子组及外层整组。 |
 | 爆款美好妆造 | `source_id` 指上传的成片，`origin_key` 指该商品内已确认的创作者原片，`family_key` 指画面样式。同一原片可跨场景、跨成片多次取用，按 `(spu_id, origin_key)` 建非唯一索引。候选关系 `origin_candidates` 单独保存。同源和同类相对于替换目标计算。原料仍需独立的稳定来源键。 |
 | `clip_asset_actions` | 原料与动作多对多，保存顺序和命中区间。通过动作查询实现虚拟文件夹，同一素材在同一文件夹只列一次。 |
+| `clip_asset_groups` | 按原料 ID 和组名去重，迁移时回填主类。多分类共用编号和媒体。`clip_assets.profile` 存储已确认用途、口播约束、动作段及避重区间，核对依据仅限内部。 |
 | `clip_name_counters` 和 `clip_name_allocations` | 按完整动作名计数。编号分配历史与原料主键分开，详见下文。 |
 | `clip_transcripts` | 以源片音频时间戳记录台词，区分人声和画面文案。成片、组和动作按时间交集读取，不为断句移动视觉切点。 |
 | `clip_dataset_members` | 记录数据集、冻结答案 ID、同源分组、训练或验收用途。禁止同源素材跨越同一次训练与验收。 |
@@ -84,7 +85,9 @@
 | `GET /actions`、`POST /actions` | 查询有效动作，开发者维护标准词。 |
 | `GET /sources/{source_id}/portrait-replacements/{version}/{shot}` | 已实现[爆款美好妆造候选核对](library-handoff.md#替换核对与后续重复度滑块)。仅开放给启用开发模式且有读取和标注权限的账号。默认避开本片已用画面，`keep_others=false` 只比较目标单元。切点版本过期返回 409。 |
 | `GET /assets` | 已实现。按 brand_id、spu_id、source_id、category、subtype、search 筛选。page 从 1 开始，page_size 默认 12。组合命中时折叠成员，按动作查找时可直接命中推荐段里的演示。 |
-| `GET /assets/{id}` | 返回当前条目、有序直接子项、上级、口播区间边界。传 search 可获得匹配的直接子项 ID。 |
+| `GET /assets/{id}` | 返回当前条目、有序直接子项、上级、口播区间边界、单镜动作及可用片段。传 search 可获得匹配的直接子项 ID。详情、预览、导出和候选请求可传返回的 segment 序号。禁止自行指定帧范围。 |
+| `GET /assets/{id}/candidates` | 普通原料试配。同品牌同商品，默认避开片内已用画面。可传 keep_others、local、required 特征词、duration_ms 最短时长。时长默认按原速覆盖目标。返回候选、口播明确要求及无候选原因。 |
+| `POST /assets/plan` | 只读试配。ids 为同一成片的 1～200 个互不重叠的普通原料 ID。按传入顺序返回替换建议或保留原因。status 为 ready、partial 或 unchanged。不会触发导出、增加引用或回写样本。 |
 | `GET /assets/{id}/related` | 爆款美好妆造的已入库同源剪法及已确认不同源的同类候选。每组首项为首选。keep_others 默认开启，保留位置包含尚无去字幕成品的单元。推测依据及内部来源键仅供开发核对。 |
 | `GET /assets/{id}/cover`、`GET /assets/{id}/preview`、`POST /assets/{id}/exports` | 每次核对品牌、在用商品和权限，返回私有 JPEG 或 MP4。导出另需 clip_lab:export，文件名复用入库时分配的编号。 |
 | `GET /assets/imports`、`POST /assets/imports/retry` | 每页 50 条任务，支持品牌和商品筛选。持有 clip_lab:import 的读者可提交 `{"ids":[1,2]}` 重试失败或部分成功的本机任务，返回 queued 数量。 |

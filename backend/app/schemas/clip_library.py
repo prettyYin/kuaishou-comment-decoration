@@ -21,6 +21,10 @@ class LibraryItem(BaseModel):
     usage_count: int = 0
     has_children: bool
     portrait: bool
+    groups: list[str] = Field(default_factory=list)
+    segment: int | None = None
+    has_profile: bool = False
+    continuous: bool = False
 
 
 class LibraryPage(BaseModel):
@@ -34,6 +38,30 @@ class LibraryDetail(BaseModel):
     matched_children: list[int]
     parent: LibraryItem | None
     boundaries_ms: list[float]
+    segments: list[LibraryItem] = Field(default_factory=list)
+    actions: list[str] = Field(default_factory=list)
+
+
+class LibraryCandidates(BaseModel):
+    items: list[LibraryItem]
+    reason: str | None
+    requires: list[str]
+
+
+class LibraryPlanRequest(BaseModel):
+    ids: list[StrictInt] = Field(min_length=1, max_length=200)
+
+
+class LibraryDecision(BaseModel):
+    asset_id: int
+    replacement: LibraryItem | None
+    reason: str | None
+
+
+class LibraryPlan(BaseModel):
+    decisions: list[LibraryDecision]
+    replaced: int
+    status: Literal["unchanged", "partial", "ready"]
 
 
 class LibraryRelated(BaseModel):
