@@ -1,6 +1,7 @@
 """Real JPEG pages with synthetic texture. No customer media or example bank required."""
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 from app.config import settings
 from app.services import clip_actions as actions
 from app.services.clip_thumbnails import MANIFEST, sheet_name
+from scripts.clip_actions import build
 
 
 def _texture(seed: int):
@@ -79,6 +81,88 @@ def test_barriers_phase_conflicts_and_unknown_shots(tmp_path, demo):
     assert not actions.classify(tmp_path, bounds, [first, conflict, second], set())
     assert not actions.classify(tmp_path, bounds, [first, second.model_copy(update={"category": "底妆"})], set())
     assert not actions.classify(tmp_path, bounds, [first.model_copy(update={"stage": 3}), second], set())
+
+
+def test_developer_display_run_follows_a_demo_across_camera_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    first = _texture(12)
+    result = first.copy()
+    result[66:130, 12:110] = _texture(28)[66:130, 12:110]
+    views = [_texture(70), _texture(71), _texture(72)]
+    bounds = _scene(work, [first, result, *views])
+    db = Mock()
+    db.execute.return_value.one.return_value = (
+        SimpleNamespace(stream_info={"frame_count": bounds[-1]}, work_key="work"),
+        SimpleNamespace(cuts=bounds[1:-1]),
+    )
+    provenance = dict(source_id=1, version=2, category="眼下遮瑕")
+    training = dict(brand_id=2, spu_id=3, examples=[
+        dict(**provenance, shot=1, stage=1, name="抹黑眼圈_单手抹开"),
+        dict(**provenance, shot=2, stage=3, name="展示美好"),
+    ], display_runs=[dict(**provenance, first_shot=2, last_shot=5)])
+    labels = tmp_path / "labels.json"
+    actions.publish(labels, training)
+    path = build(labels, db)
+    published = path.read_bytes()
+    records = json.loads(published)["examples"]
+    assert len(records) == 5 and all("source_id" not in e and "shot" not in e for e in records)
+    examples = [actions.Example.model_validate(e) for e in records]
+    # Move and reorder the views. No shot number from training applies here.
+    bounds = _scene(work, [_texture(67), first, result, *reversed(views), _texture(75)])
+    group, = actions.classify(work, bounds, examples, set())
+    assert (group["first_shot"], group["last_shot"]) == (2, 6)
+    assert group["name"] == "抹黑眼圈_单手抹开_展示美好"
+    assert [c["name"] for c in group["children"]] == ["抹黑眼圈_单手抹开"] + ["展示美好"] * 4
+    split = actions.classify(work, bounds, examples, {30})
+    assert [(g["first_shot"], g["last_shot"]) for g in split] == [(2, 3), (4, 6)]
+    assert split[1]["name"] == "展示美好"
+    training["display_runs"][0]["first_shot"] = 1
+    actions.publish(labels, training)
+    with pytest.raises(ValueError, match="冲突"):
+        build(labels, db)
+    training["display_runs"][0]["first_shot"] = 5
+    actions.publish(labels, training)
+    with pytest.raises(ValueError, match="至少两个"):
+        build(labels, db)
+    assert path.read_bytes() == published
+
+
+def test_new_pose_needs_two_distinct_confirmed_views_and_cannot_propagate(tmp_path):
+    first = _texture(70)
+    second = np.roll(first, 10, axis=0)
+    unseen = np.roll(first, -10, axis=1)
+    other = first.copy()
+    other[54:173, 27:117] = _texture(71)[54:173, 27:117]  # same border, different subject
+    bounds = _scene(tmp_path, [first, second, unseen])
+    frames = dict(actions.samples(tmp_path, bounds))
+    anchors = [_example(frames[n], "展示美好", 3).model_copy(update={"display_sets": [0]})
+               for n in (1, 2)]
+
+    def spans(views, examples=anchors, barriers=None):
+        b = _scene(tmp_path, views)
+        return [(g["first_shot"], g["last_shot"]) for g in
+                actions.classify(tmp_path, b, examples, barriers or set())]
+
+    for index in range(3):
+        views = [first, second]
+        views.insert(index, unseen)
+        group, = actions.classify(tmp_path, _scene(tmp_path, views), anchors, set())
+        assert [c["distance"] for c in group["children"]] == [
+            None if i == index else 0 for i in range(3)
+        ]
+    assert spans([first, second, unseen, unseen]) == [(1, 3)]
+    assert spans([first, first, unseen]) == [(1, 2)]
+    assert spans([first, second, other]) == [(1, 2)]
+    assert spans([first, unseen, second], barriers={10}) == []
+    assert spans([first, unseen, second], barriers={20}) == []
+    assert spans([first, second, unseen], barriers={20}) == [(1, 2)]
+    separate = anchors[1].model_copy(update={"display_sets": [1]})
+    assert spans([first, second, unseen], [anchors[0], separate]) == []
+    # Conflicting labels must never be silently replaced by a guessed pose.
+    conflict = [_example(frames[3], name, 1) for name in ("抹黑眼圈", "旋转出料")]
+    assert spans([first, unseen, second], anchors + conflict) == []
 
 
 def test_local_index_scoping_cache_and_edited_shots(tmp_path, monkeypatch, demo):

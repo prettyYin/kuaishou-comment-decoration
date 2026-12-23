@@ -33,6 +33,8 @@ class Action(BaseModel):
 
 class Example(Action):
     signature: str = Field(pattern=r"^[0-9a-f]{128}$")
+    # Indices are local to a single compiled product vocabulary.
+    display_sets: list[int] = Field(default_factory=list)
 
 
 def examples_path(brand_id: int, spu_id: int) -> Path:
@@ -84,17 +86,15 @@ def signature(pair) -> str:
     return np.packbits(bits).tobytes().hex()
 
 
-def _recognize(pair, bank: list[tuple[int, Action]]):
-    """Nearest two-frame perceptual hash, with a margin against conflicting labels."""
-    key = int(signature(pair), 16)
-    distances = [((key ^ ref).bit_count(), key ^ ref, action) for ref, action in bank]
-    distance, diff, best = min(distances, key=lambda item: item[0])
-    first = (diff >> 256).bit_count()
-    if distance > MAX_DISTANCE or min(first, distance - first) > FRAME_DISTANCE:
-        return None
-    if any(d < distance + LABEL_MARGIN and action != best for d, _, action in distances):
-        return None
-    return best, distance
+def _recognize(key: int, bank: list[tuple[int, Action]]) -> tuple[int, int, Action | None]:
+    """Keep the nearest distance to distinguish novel views from ambiguous labels."""
+    distances = [((key ^ ref).bit_count(), ref, action) for ref, action in bank]
+    distance, ref, best = min(distances, key=lambda item: item[0])
+    first = ((key ^ ref) >> 256).bit_count()
+    if (distance > MAX_DISTANCE or min(first, distance - first) > FRAME_DISTANCE
+            or any(d < distance + LABEL_MARGIN and action != best for d, _, action in distances)):
+        return distance, ref, None
+    return distance, ref, best
 
 
 def _features(pair):
@@ -105,7 +105,7 @@ def _features(pair):
             yield np.float32([p.pt for p in points]), desc
 
 
-def _continuous(left, right) -> bool:
+def _continuous(left, right, *, strict=False) -> bool:
     """Require spatially distributed local matches agreeing on one camera transform."""
     matcher = cv2.BFMatcher()
     for x, a in left:
@@ -122,7 +122,11 @@ def _continuous(left, right) -> bool:
             matched = p[inliers.ravel() == 1]
             # Discard duplicates at different scales, static logos and edge-only backgrounds.
             center = matched[(abs(matched[:, 0] - 64) < 44) & (abs(matched[:, 1] - 70) < 55)]
-            if len(center) >= 3 and len(np.unique(matched // 6, axis=0)) >= 6 and np.ptp(matched, axis=0).min() >= 20:
+            # Inferring a new pose requires substantially more central evidence
+            # than merely validating two already classified steps.
+            required = (8, 12, 32) if strict else (3, 6, 20)
+            if (len(center) >= required[0] and len(np.unique(matched // 6, axis=0)) >= required[1]
+                    and np.ptp(matched, axis=0).min() >= required[2]):
                 return True
     return False
 
@@ -144,23 +148,51 @@ class Match:
     start: int
     end: int
     action: Action
-    distance: int
+    distance: int | None
     features: list
+    reference: int | None
+    display_sets: frozenset[int]
+
+
+def _display_pose(shot: int, bounds: list[int], pair, known: dict[int, Match],
+                  barriers: set[int]) -> Match | None:
+    """Two distinct, directly recognized poses must corroborate the new view."""
+    features = None
+    for i, j in ((shot - 2, shot - 1), (shot - 1, shot + 1), (shot + 1, shot + 2)):
+        a, b = known.get(i), known.get(j)
+        if not a or not b or a.reference == b.reference:
+            continue
+        shared = a.display_sets & b.display_sets
+        if not shared or a.action != b.action:
+            continue
+        if any(f in barriers for f in bounds[min(i, shot):max(j, shot)]):
+            continue
+        if features is None:
+            features = list(_features(pair))
+        if all(_continuous(m.features, features, strict=True) for m in (a, b)):
+            return Match(shot, bounds[shot - 1], bounds[shot], a.action, None, features, None, shared)
+    return None
 
 
 def _follows(run: list[Match], current: Match, barriers: set[int]) -> bool:
     previous = run[-1]
     a, b = previous.action, current.action
+    if (previous.end != current.start or current.start in barriers
+            or a.category != b.category or a.stage > b.stage):
+        return False
+    if a.name.endswith("展示美好"):
+        if b.stage != 3 or b.name != "展示美好":
+            return False
+        if previous.display_sets and current.display_sets:
+            return bool(previous.display_sets & current.display_sets)
+        return _continuous(previous.features, current.features, strict=True)
     # A hand or powder puff can obscure the face. The previous two accepted
     # shots may corroborate the view, but never bridge an unclassified shot.
-    return (previous.end == current.start and current.start not in barriers
-            and a.category == b.category and a.stage <= b.stage
-            and not a.name.endswith("展示美好")
-            and any(_continuous(m.features, current.features) for m in reversed(run[-2:])))
+    return any(_continuous(m.features, current.features) for m in reversed(run[-2:]))
 
 
 def _group(run: list[Match]) -> dict | None:
-    if len(run) < 2 or min(m.distance for m in run) > ANCHOR_DISTANCE:
+    if len(run) < 2 or not any(m.distance is not None and m.distance <= ANCHOR_DISTANCE for m in run):
         return None
     words = []
     children = []
@@ -170,7 +202,7 @@ def _group(run: list[Match]) -> dict | None:
                 words.append(word)
         children.append(dict(shot=m.shot, start_frame=m.start, end_frame=m.end,
                              name=m.action.name, distance=m.distance))
-    if len(words) < 2:
+    if len(words) < 2 and words != ["展示美好"]:
         return None
     return dict(first_shot=run[0].shot, last_shot=run[-1].shot,
                 start_frame=run[0].start, end_frame=run[-1].end,
@@ -181,12 +213,26 @@ def classify(work: Path, bounds: list[int], examples: list[Example], barriers: s
     if not examples:
         return []
     bank = [(int(e.signature, 16), Action.model_validate(e.model_dump())) for e in examples]
-    groups, run = [], []
+    memberships = {int(e.signature, 16): frozenset(e.display_sets) for e in examples
+                   if e.stage == 3 and e.name == "展示美好" and e.display_sets}
+    known, unmatched = {}, {}
     for shot, pair in samples(work, bounds):
-        result = _recognize(pair, bank)
-        if result is None:
+        distance, ref, action = _recognize(int(signature(pair), 16), bank)
+        if action is not None:
+            sets = memberships.get(ref, frozenset()) if distance <= ANCHOR_DISTANCE else frozenset()
+            known[shot] = Match(shot, bounds[shot - 1], bounds[shot], action, distance,
+                                list(_features(pair)), ref, sets)
+        elif memberships and distance > MAX_DISTANCE:
+            # Do not override a competing action label with contextual inference.
+            unmatched[shot] = pair
+
+    groups, run = [], []
+    for shot in range(1, len(bounds)):
+        current = known.get(shot)
+        if shot in unmatched:
+            current = _display_pose(shot, bounds, unmatched[shot], known, barriers)
+        if current is None:
             continue
-        current = Match(shot, bounds[shot - 1], bounds[shot], *result, list(_features(pair)))
         if run and not _follows(run, current, barriers):
             if group := _group(run):
                 groups.append(group)
@@ -209,7 +255,7 @@ def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[in
             return []
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
-        identity = dict(engine=ENGINE, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=2, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
                         examples=hashlib.sha256(raw).hexdigest())
