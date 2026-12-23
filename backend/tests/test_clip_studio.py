@@ -39,10 +39,12 @@ def test_studio_batches(pair, client, db_session, super_admin_headers, operator_
         return result.json()
 
     initial = post("/plan", {"trial": True})
-    assert [c for _, c in initial["capacity"]] == [1, 2]
-    assert initial["choices"] == [0, 120]
+    assert initial["choices"] == [120]
+    assert initial["pinned"] == [0] and initial["pins"][0]["key"] == "0-60"
+    assert initial["tree"][0]["speech"] == "测试口播"
+    assert initial["plan"]["positions"][0]["replacement"] is None
     assert len(initial["tree"]) == 3
-    assert initial["plan"]["replaced"] == 2
+    assert initial["plan"]["replaced"] == 1
     post("/locks", dict(key="0-60", version=0))
     post("/locks", dict(key="0-60", version=0, remove=True), 409)
     locked = post("/plan", {})
@@ -50,6 +52,9 @@ def test_studio_batches(pair, client, db_session, super_admin_headers, operator_
     post("/batches", payload(initial), 409)
     post("/locks", dict(version=1, remove=True, confirm=True))
     initial = post("/plan", {"trial": True})
+    assert [c for _, c in initial["capacity"]] == [1, 2]
+    assert initial["choices"] == [0, 120]
+    assert initial["plan"]["replaced"] == 2
     assert "最多可生成 1 条" in post("/batches", payload(initial, 2), 409)["detail"]
     levels = [u for u, _ in initial["capacity"]]
     batch = post("/batches", payload(initial, 3, interval=levels))
@@ -135,9 +140,10 @@ def test_locked_donor_child_keeps_speed_and_sibling_needs_scene(pair, db_session
         assert resp.is_success, resp.text[:300]
         return resp.json()
 
+    post("/locks", key="0-60", version=0, remove=True)
     first = post("/batches", **payload(post("/plan")))["ids"][0]
     assert clip_worker.process_one()
-    post("/locks", job=first, key="0-60/20-48", version=0)
+    post("/locks", job=first, key="0-60/20-48", version=1)
     data = post("/plan", parent=first)
     assert data["siblings"] == ["0/0"]
     base = data["plan"]["positions"][0]["replacement"]

@@ -76,7 +76,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           if (seq !== sequence.current) return;
           setRecord(current);
         }
-        const dev = task?.plan.trial ?? state.development;
+        const dev = task?.plan.trial ?? false;
         setTrial(dev);
         const next = await studio.plan(source, { trial: dev, parent }, id);
         if (seq !== sequence.current) return;
@@ -133,7 +133,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
   const pinnedOnly = data ? Object.fromEntries(Object.entries(selection(data.plan)).filter(([k]) =>
     data.pinned.includes(Number(k.split("/")[0])) && !data.siblings.includes(k))) : {};
   const retaining = !!data && Object.keys(selection(data.plan)).every(k => k in pinnedOnly);
-  if (data && !data.pinned.length && !levels.some(([n]) => n === data.total)) levels.push([data.total, 0]);
+  if (data && !Object.keys(pinnedOnly).length && !levels.some(([n]) => n === data.total)) levels.push([data.total, 0]);
   if (data && !levels.some(([n]) => n === repeat)) levels.push([repeat, 0]);
   levels.sort((a, b) => a[0]-b[0]);
   const index = level ?? Math.max(0, levels.findIndex(([n]) => n === repeat));

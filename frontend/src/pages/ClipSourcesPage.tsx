@@ -1,7 +1,8 @@
+import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  ChevronLeft, ChevronRight, Clapperboard, Film, Library, Play, RefreshCw, Scissors, Search,
+  ChevronLeft, ChevronRight, Clapperboard, Film, Library, Play, RefreshCw, Search,
   Replace, Settings2, SlidersHorizontal, Upload, X,
 } from "lucide-react";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
@@ -78,6 +79,12 @@ export function ClipSourcesPage() {
   const filtered = filter.search || filter.status || filter.batch || filter.from || filter.to || filter.creator || filter.brand;
   const pages = Math.max(1, Math.ceil((result?.total || 0) / pageSize));
   const noUpload = busy || !allowImport;
+  const deletion = useCatalogDelete("sources", result?.items, filter, count => {
+    setPreview(null);
+    if (result && (result.total - count) <= (filter.page - 1) * pageSize && filter.page > 1) update({ page: filter.page - 1 });
+    refresh();
+  });
+
 
   useEffect(() => {
     if (!more) return;
@@ -134,6 +141,7 @@ export function ClipSourcesPage() {
         <Link to="/clip-lab/outputs" className={action}><Replace size={16} />裂变成片库</Link>
         {canConfigure && <button type="button" className={action} onClick={() => setSettings(true)}>
           <Settings2 size={16} />去字幕配置</button>}
+        {deletion.bulk}
         {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-5 h-10 disabled:opacity-50"
         onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "批量导入"}</button>}
       </div>
@@ -196,15 +204,16 @@ export function ClipSourcesPage() {
         <div className="overflow-auto">
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="theme-table-head text-xs">
-              <tr>{["成片", "品牌 / 商品", "处理状态", "镜头数", ...(developer ? ["切点校对"] : []), "导入时间", "操作"].map(title =>
+              <tr>{["成片", "品牌 / 商品", "处理状态", "镜头数", "导入时间", "操作"].map(title =>
                 <th className="px-4 py-3 font-medium" key={title}>{title}</th>)}</tr>
             </thead>
             <tbody>{result.items.map(s => {
               const ready = s.status === "ready";
               const [label, badge] = states[s.status];
               return <tr key={s.id} className="border-b border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] transition-colors">
-                <td className="px-4 py-3">
-                  <button disabled={!ready} onClick={() => setPreview(s)} className="flex gap-3 items-center text-left group">
+                <td className="relative px-4 py-3">
+                  {deletion.check(s, s.original_name)}
+                  <button onClick={() => setPreview(s)} className="flex gap-3 items-center text-left group">
                     <span className="relative w-11 h-14 rounded-lg grid place-items-center overflow-hidden bg-[var(--surface-inset)] theme-text-muted">
                       {ready ? <><Media id={s.id} /><span className="absolute inset-0 grid place-items-center opacity-0 group-hover:opacity-100 bg-black/40 text-white"><Play size={16} /></span></> : <Film size={16} />}
                     </span>
@@ -217,11 +226,9 @@ export function ClipSourcesPage() {
                 <td className="px-4"><span className={"text-xs rounded-full px-2 py-1 border " + badge}>{label}{s.status === "processing" && " " + s.progress + "%"}</span>
                   {s.error && <p className="text-xs max-w-44 mt-2 whitespace-normal break-words theme-text-muted">{s.error}</p>}</td>
                 <td className="px-4 tabular-nums">{ready ? s.segment_count : "—"}</td>
-                {developer && <td className="px-4 theme-text-muted text-xs">{!ready ? "—" : s.confirmed ? "已确认" : "待确认"}</td>}
                 <td className="px-4"><div className="text-xs">{new Date(s.created_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })}</div>
                   <div className="theme-text-muted text-xs mt-1">{s.creator_name}</div></td>
-                <td className="px-4">{ready && <div className="w-40 mb-2"><RemixActions source={s.id} quick={quick} /></div>}{ready ? developer ?
-                  <Link className="text-sm theme-text-accent inline-flex gap-1.5 items-center" to={"/clip-lab/review/" + s.id}><Scissors size={15} />校对切点</Link> :
+                <td className="px-4">{ready && <div className="w-40 mb-2"><RemixActions source={s.id} quick={quick} /></div>}{ready ?
                   <button className="theme-text-accent" onClick={() => setPreview(s)}>预览</button> :
                   s.status === "failed" && allowImport ? <button className="theme-text-accent" onClick={() => retry(s.id)}>重新分析</button> : "—"}</td>
               </tr>;
@@ -238,8 +245,11 @@ export function ClipSourcesPage() {
       memoryKey={"clip-lab:last-spu:" + user?.id} onClose={() => setFiles(null)}
       onSubmit={(brand, spu) => { setFilter({ ...reset, brand, spu }); setFiles(null); }} />}
     {preview && <Modal title={preview.original_name} subtitle={preview.spu_name + " · " + preview.width + " × " + preview.height + " · " + preview.frame_count + " 帧"}
-      open onClose={() => setPreview(null)}><Media id={preview.id} player />
-      <div className="w-40 mt-4 ml-auto"><RemixActions source={preview.id} quick={quick} /></div>
+      open onClose={() => setPreview(null)}>{preview.status === "ready" && <Media id={preview.id} player />}
+      <div className="mt-4 flex gap-3 justify-end">
+        {deletion.single(preview, preview.original_name)}
+        {preview.status === "ready" && <div className="w-40"><RemixActions source={preview.id} quick={quick} /></div>}
+      </div>
     </Modal>}
   </div>;
 }

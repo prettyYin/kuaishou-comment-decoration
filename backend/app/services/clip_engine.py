@@ -50,10 +50,10 @@ def _tool(name: str) -> str:
     return binary
 
 
-def _run(args: list[str], timeout: int = _TIMEOUT) -> bytes:
+def _run(args: list[str], timeout: int = _TIMEOUT, *, cwd: Path | None = None) -> bytes:
     try:
         result = subprocess.run(
-            args, stdin=subprocess.DEVNULL, capture_output=True,
+            args, stdin=subprocess.DEVNULL, capture_output=True, cwd=cwd,
             creationflags=_NO_WINDOW, timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired as exc:

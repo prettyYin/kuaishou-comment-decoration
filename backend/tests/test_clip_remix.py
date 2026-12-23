@@ -25,6 +25,9 @@ def _profile(first, last, end, use, **extra):
 
 @pytest.fixture()
 def pair(scene, db_session, tmp_path, monkeypatch, ffmpeg):
+    # The solid-colour fixtures contain no text. Test the caption detector separately.
+    from app.services import clip_captions
+    monkeypatch.setattr(clip_captions, "residual", lambda *args: [])
     db = db_session
     source, rev = scene
     rev.cuts = [60, 120]
@@ -59,12 +62,19 @@ def pair(scene, db_session, tmp_path, monkeypatch, ffmpeg):
     return source, donor, root
 
 
+def unlock(client, headers, source):
+    path = f"{API}/studio/{source.id}/locks"
+    assert client.post(path, headers=headers, json=dict(key="0-60", version=0, remove=True)).is_success
+
+
 def test_two_replacements_cross_file_endpoints_audio_and_reexport(
         pair, db_session, client, super_admin_headers, operator_headers, ffmpeg, tmp_path):
     s, donor, root = pair
     db, h = db_session, super_admin_headers
     url = f"{API}/sources/{s.id}/remix"
     assert client.get(url, headers=operator_headers).status_code in (403, 404)
+    assert client.get(url, headers=h).json()["positions"][0]["replacement"] is None
+    unlock(client, h, s)
     response = client.get(url, headers=h)
     assert response.is_success, response.text
     plan = response.json()
@@ -112,6 +122,7 @@ def test_two_replacements_cross_file_endpoints_audio_and_reexport(
 def test_selection_and_failed_render_cannot_count(pair, db_session, client, super_admin_headers, tmp_path):
     s, donor, root = pair
     h = super_admin_headers
+    unlock(client, h, s)
     url = f"{API}/sources/{s.id}/remix"
     plan = client.get(url, headers=h).json()
     job = client.post(url, headers=h, json=dict(token=plan["token"], starts=[0])).json()
@@ -159,6 +170,7 @@ def test_trial_only_with_permission_and_no_credit_for_download(
     monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
     assert client.get(url + "?trial=true", headers=h).status_code == 403
     monkeypatch.setattr(settings, "CLIP_LAB_DEV", True)
+    unlock(client, h, source)
     plan = client.get(url + "?trial=true", headers=h).json()
     job = client.post(url, headers=h, json=dict(token=plan["token"], trial=True, starts=[0])).json()
     assert clip_worker.process_one()
@@ -183,6 +195,7 @@ def test_closest_approved_segment_wins_and_keeps_exact_slice(
     span = dict(name="独立抹开", start=53, end=113, uses=["抹开"], features=[], duration_ms=2000)
     shot.profile = dict(shot.profile, uses=[], spans=[span])
     db.commit()
+    unlock(client, h, source)
     url = f"{API}/sources/{source.id}/remix"
     plan = client.get(url, headers=h).json()
     item = plan["positions"][0]["replacement"]
@@ -208,7 +221,7 @@ def test_outside_speed_limits_and_retained_duplicate_cannot_win(pair, db_session
     rev.cuts = [61, 121]
     monkeypatch.setattr(clip_catalog, "_labels", lambda *_: [
         _profile(1, 1, 61, "抹开"), _profile(3, 3, 180, "展示")])
-    plan = remix.build(remix.Inputs(db, s), False)
+    plan = remix.build(remix.Inputs(db, s), False, keep_opening=False)
     assert plan.status == "unchanged"
     assert plan.positions[0].reason == plan.positions[-1].reason == remix.DURATION
     rev.cuts = [60, 120]
@@ -218,4 +231,4 @@ def test_outside_speed_limits_and_retained_duplicate_cannot_win(pair, db_session
         _profile(1, 1, 60, "抹开"), _profile(2, 2, 120, "保留", copies=[dict(token, start=60, end=119)])])
     demo = db.scalar(select(ClipAsset).filter_by(source_id=donor.id, kind="demo"))
     demo.profile = dict(demo.profile, copies=[dict(token, start=0, end=48)])
-    assert remix.build(remix.Inputs(db, s), False).status == "unchanged"
+    assert remix.build(remix.Inputs(db, s), False, keep_opening=False).status == "unchanged"

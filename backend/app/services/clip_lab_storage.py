@@ -160,6 +160,8 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
             else:
                 db.add(ClipJob(source_id=source.id, kind="analyze", created_by=upload.created_by))
 
+        if duplicate and source.removed_at is not None:
+            source.removed_at = None
         updated = db.execute(
             update(ClipUpload)
             .where(ClipUpload.id == upload.id, ClipUpload.source_id.is_(None))

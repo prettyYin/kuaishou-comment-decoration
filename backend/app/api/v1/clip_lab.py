@@ -20,10 +20,12 @@ from app.api.deps import (
     get_db, is_super_admin, require_permissions,
 )
 from app.config import settings
+from app.core.rbac import is_admin_or_super
 from app.models import (
     Brand, BrandSpu, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
 )
 from app.schemas.clip_lab import (
+    ClipDelete,
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipOneTakeIn, ClipOriginalItem, ClipPortraitChoices, ClipReplacementIn,
     ClipActionSequence, ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
@@ -142,7 +144,7 @@ def _summary(row) -> ClipSourceOut:
 
 @router.get("/filters")
 def filters(db: DB, user: Reader) -> ClipFilters:
-    visible = _sources(db, user)
+    visible = _sources(db, user).where(ClipSource.removed_at.is_(None))
     authors = visible.with_only_columns(ClipSource.created_by, User.display_name).distinct().order_by(User.display_name)
     batches = (
         select(ClipUpload.batch_id, func.min(ClipUpload.created_at), func.count(ClipUpload.source_id.distinct()))
@@ -166,7 +168,7 @@ def sources(
     status: ClipStatus | None = None, batch_id: str | None = None, created_by: int | None = None,
     date_from: date | None = None, date_to: date | None = None,
 ) -> ClipList:
-    stmt = _sources(db, user, brand_id)
+    stmt = _sources(db, user, brand_id).where(ClipSource.removed_at.is_(None))
     if spu_id is not None:
         stmt = stmt.where(ClipSource.spu_id == spu_id)
     if search and search.strip():
@@ -189,6 +191,27 @@ def sources(
     total = db.scalar(stmt.with_only_columns(func.count(ClipSource.id))) or 0
     rows = db.execute(stmt.order_by(ClipSource.id.desc()).offset((page - 1) * page_size).limit(page_size))
     return ClipList(items=[_summary(row) for row in rows], total=total)
+
+
+def _check_removal(user, ids, rows):
+    if len(rows) != len(ids):
+        raise HTTPException(409, "部分条目已删除或不可见，请刷新后重试")
+    if not is_admin_or_super(user) and any(s.created_by != user.id for s, *_ in rows):
+        raise HTTPException(403, "只能删除自己导入的内容")
+
+
+@router.post("/sources/delete")
+def remove_sources(payload: ClipDelete, db: DB, user: Importer):
+    ids = set(payload.ids)
+    rows = db.execute(_sources(db, user).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None))).all()
+    _check_removal(user, ids, rows)
+    changed = db.execute(update(ClipSource).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None),
+                         ClipSource.deleted_at.is_(None)).values(removed_at=utcnow_naive()))
+    if changed.rowcount != len(ids):
+        db.rollback()
+        raise HTTPException(409, "原片列表已变化，请刷新重试")
+    db.commit()
+    return {"deleted": len(ids)}
 
 
 @router.get("/sources/{source_id}")

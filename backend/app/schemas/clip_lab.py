@@ -35,6 +35,10 @@ class ClipUploaded(BaseModel):
     duplicate: bool
 
 
+class ClipDelete(BaseModel):
+    ids: list[StrictInt] = Field(min_length=1, max_length=200)
+
+
 class ClipSourceOut(BaseModel):
     id: int
     brand_id: int

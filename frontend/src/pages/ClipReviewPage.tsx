@@ -12,6 +12,7 @@ import { ExportAction } from "@/components/clip-lab/ExportAction";
 import { ReviewDeck } from "@/components/clip-lab/ReviewDeck";
 import { ReviewTimeline } from "@/components/clip-lab/ReviewTimeline";
 import { GroupLabels, useRecommendations } from "@/components/clip-lab/RecommendationList";
+import { displayRows } from "@/components/clip-lab/shotGroups";
 import { SourceFrames } from "@/components/clip-lab/SourceFrame";
 import { ThumbnailSheets } from "@/components/clip-lab/ShotThumbnail";
 import { sameCuts, segmentList } from "@/components/clip-lab/reviewClock";
@@ -19,7 +20,7 @@ import { useCutDraft } from "@/components/clip-lab/useCutDraft";
 import { usePreview } from "@/components/clip-lab/usePreview";
 import "@/components/clip-lab/review.css";
 
-const sourcesPath = "/clip-lab/sources";
+const libraryPath = "/clip-lab/library";
 
 function ShortcutHelp({ close }: { close: () => void }) {
   const keys = [
@@ -56,6 +57,12 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   const { can } = useAuth();
   const navigate = useNavigate();
   const preview = usePreview(source);
+  const range = new URLSearchParams(location.search);
+  const [start, setStart] = useState(() => Number(range.get("frame")));
+  const [end, setEnd] = useState(() => Number(range.get("end")));
+  const scoped = Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start < end && end <= source.frame_count;
+  const initialFrame = useRef(scoped ? start : 0);
+  useEffect(() => { preview.seek(initialFrame.current); }, [preview.seek]);
   const [cut, setCut] = useState<number | null>(null);
   const previousFrame = useRef(0);
   const [help, setHelp] = useState(false);
@@ -64,19 +71,30 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   const { cuts, saved, saving, dirty, problem, conflict } = draft;
   const segments = useMemo(() => segmentList(cuts, source.frame_count), [cuts, source.frame_count]);
   const recommendations = useRecommendations(saved, saving || dirty || committing || conflict, segments);
+  // Preserve the original shot numbers and frame clock. A collapsed parent must
+  // not hide the selected child, and neighbouring footage is for context only.
+  const inside = (s: { start_frame: number; end_frame: number }) => s.start_frame >= start && s.end_frame <= end;
+  const focused = scoped ? displayRows(segments, recommendations.visibleGroups.filter(inside),
+    recommendations.actions.filter(inside), recommendations.data?.one_takes ?? []) : null;
+  const overlaps = (s: { start: number; end: number }) => s.start < end && start < s.end;
+  const selected = focused ? { ...recommendations, rows: focused.rows.filter(overlaps),
+    track: focused.track.filter(overlaps), folds: focused.folds } : recommendations;
+  const canInspect = (n: number) => !scoped || (n >= start && n <= end);
+  const reviewCuts = cuts.filter(canInspect);
   const removed = segments.filter((s) => s.excluded).length;
   const current = cut ?? preview.frame;
   const confirmed = saved.confirmed && !dirty && !saving;
-  const onBoundary = cuts.includes(current);
+  const onBoundary = reviewCuts.includes(current);
 
   function inspect(n: number | null) {
+    if (n != null && !canInspect(n)) return;
     if (n != null && cut == null) previousFrame.current = preview.frame;
     preview.seek(n ?? previousFrame.current);
     setCut(n);
   }
 
   function visit(next: boolean) {
-    const value = next ? cuts.find((n) => n > current) : cuts.filter((n) => n < current).at(-1);
+    const value = next ? reviewCuts.find((n) => n > current) : reviewCuts.filter((n) => n < current).at(-1);
     if (value !== undefined) inspect(value);
   }
 
@@ -86,13 +104,13 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
   }
 
   function add() {
-    if (onBoundary || current === 0 || committing) return;
+    if (!canInspect(current) || onBoundary || current === 0 || committing) return;
     preview.pause();
     draft.edit([...cuts, current].sort((a, b) => a - b), cut);
   }
 
   function remove(n: number) {
-    if (!cuts.includes(n) || committing) return;
+    if (!reviewCuts.includes(n) || committing) return;
     draft.edit(cuts.filter((p) => p !== n), n);
     seek(n);
   }
@@ -101,8 +119,11 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
     if (cut == null || n === cut || committing) return;
     const i = cuts.indexOf(cut);
     if (n <= (cuts[i - 1] ?? 0) || n >= (cuts[i + 1] ?? source.frame_count)) return;
+    if (scoped && cut === start) setStart(n);
+    if (scoped && cut === end) setEnd(n);
     draft.edit(cuts.map((p) => p === cut ? n : p), cut);
-    inspect(n);
+    preview.seek(n);
+    setCut(n);
   }
 
   function undo(forward: boolean) {
@@ -143,7 +164,7 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
         if (!await confirm({ title: "仍有未保存的切点", message: "离开将丢失本次未保存的修改。", confirmText: "仍然离开" })) return;
       }
     }
-    navigate(sourcesPath);
+    navigate(libraryPath);
   }
 
   function restore(values: number[]) {
@@ -186,10 +207,10 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
     <section className="clip-review">
       <div className="flex justify-between gap-3 items-center flex-wrap">
         <div className="flex items-center gap-3 flex-wrap min-w-0">
-          <button type="button" className="clip-icon" aria-label="返回成片库" title="返回成片库" onClick={() => void leave()}>
+          <button type="button" className="clip-icon" aria-label="返回原料库" title="返回原料库" onClick={() => void leave()}>
             <ArrowLeft size={20} />
           </button>
-          <h1 className="text-2xl font-extrabold">拆片实验台</h1>
+          <h1 className="text-2xl font-extrabold">{scoped ? "原料校对" : "切点校对"}</h1>
           <span className="border-l border-[var(--border-strong)] pl-3 max-w-full min-w-0 flex">
             <span className="clip-product" title={source.brand_name + " / " + source.spu_name}>
               <Tags size={15} /><span className="truncate">{source.spu_name}</span>
@@ -229,16 +250,16 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
         </div>
       )}
       <ReviewDeck source={saved} unsaved={saving || dirty || committing || conflict}
-        segments={segments} preview={preview} cut={cut} recommendations={recommendations}
+        segments={segments} preview={preview} cut={cut} recommendations={selected}
         onInspect={inspect} moveCut={move} deleteCut={remove} />
       <ReviewTimeline source={source} segments={segments} frame={preview.frame} cut={cut}
         onSeek={seek} onInspect={inspect} onAdd={add}
         recommendations={recommendations}>
         <div className="flex gap-1 items-center">
           <button className="clip-icon" title="上一切点（↑）" aria-label="检查上一切点" type="button"
-            disabled={!cuts.some((n) => n < current)} onClick={() => visit(false)}><ChevronLeft size={17} /></button>
+            disabled={!reviewCuts.some((n) => n < current)} onClick={() => visit(false)}><ChevronLeft size={17} /></button>
           <button className="clip-icon" title="下一切点（↓）" aria-label="检查下一切点" type="button"
-            disabled={!cuts.some((n) => n > current)} onClick={() => visit(true)}><ChevronRight size={17} /></button>
+            disabled={!reviewCuts.some((n) => n > current)} onClick={() => visit(true)}><ChevronRight size={17} /></button>
         </div>
         {removed > 0 && <span className="clip-badge badge-amber" title="自动剔除独立成段的 1～3 帧残片及对应音频，不改写原片">
           导出剔除 {removed} 段残片
@@ -253,11 +274,11 @@ function Review({ source, reload }: { source: ClipDetail; reload: () => void }) 
           <button type="button" className="clip-link" disabled={!draft.canRedo} onClick={() => undo(true)} title="恢复刚刚撤销的编辑（Ctrl+Shift+Z）">
             <Redo2 size={14} />重做
           </button>
-          {saved.confirmed_cuts != null && <button type="button" className="clip-link"
+          {!scoped && saved.confirmed_cuts != null && <button type="button" className="clip-link"
             disabled={sameCuts(cuts, saved.confirmed_cuts)} onClick={() => restore(saved.confirmed_cuts!)}>
             <RotateCcw size={14} />恢复确认值
           </button>}
-          <button type="button" className="clip-link" disabled={sameCuts(cuts, source.original_cuts)}
+          <button type="button" className="clip-link" disabled={scoped || sameCuts(cuts, source.original_cuts)}
             title="恢复首次自动识别的切点，可撤销"
             onClick={() => restore(source.original_cuts)}><RotateCcw size={14} />恢复默认</button>
         </div>
@@ -299,7 +320,7 @@ export function ClipReviewPage() {
       {error ? <>
         <p role="alert">{error}</p>
         <div className="flex items-center gap-3">
-          <Link className="theme-btn-secondary rounded-xl px-4 py-2" to={sourcesPath}>返回成片库</Link>
+          <Link className="theme-btn-secondary rounded-xl px-4 py-2" to={libraryPath}>返回原料库</Link>
           <button type="button" className="theme-btn-primary rounded-xl px-4 py-2 cursor-pointer" onClick={reload}>重新加载</button>
         </div>
       </> : <><LoaderCircle className="animate-spin" />读取成片与帧索引…</>}

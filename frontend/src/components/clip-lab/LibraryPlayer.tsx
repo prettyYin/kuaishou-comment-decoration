@@ -1,6 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Download, Film, Layers, LoaderCircle, Play, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
+import { Link } from "react-router-dom";
+import { Scissors } from "lucide-react";
+import type { useCatalogDelete } from "./useCatalogDelete";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
@@ -257,7 +260,9 @@ function PlayerContent({ item, select, search }: { item: Asset; select: (a: Asse
   </SetPreviewOpen.Provider>;
 }
 
-export function LibraryPlayer({ initial, search, close }: { initial: Asset; search: string; close: () => void }) {
+export function LibraryPlayer({ initial, search, close, remove }: { initial: Asset; search: string; close: () => void;
+  remove: ReturnType<typeof useCatalogDelete>["single"] }) {
+  const { user, can } = useAuth();
   const [history, setHistory] = useState([initial]);
   const item = history[history.length - 1];
   return <Modal open onClose={close} title={item.display_name} subtitle={[item.category, item.subtype, item.person].filter(Boolean).join(" · ")}
@@ -265,5 +270,13 @@ export function LibraryPlayer({ initial, search, close }: { initial: Asset; sear
     {history.length > 1 && <button className="theme-text-accent inline-flex gap-1 items-center text-sm mb-3"
       onClick={() => setHistory(h => h.slice(0, -1))}><ArrowLeft size={15} />返回上一条</button>}
     <PlayerContent key={item.id + "/" + item.segment} item={item} search={search} select={next => setHistory(h => [...h, next])} />
+    <div className="mt-4 max-md:mt-8 flex gap-3 items-center justify-end empty:hidden">
+      {item.segment == null && remove(item, item.display_name)}
+      {user?.clip_lab_dev && can(PERMS.CLIP_LAB_ANNOTATE) &&
+        <Link className="theme-btn-secondary rounded-xl text-sm px-3 h-9 inline-flex gap-1.5 items-center"
+          to={"/clip-lab/review/" + item.source_id + "?frame=" + item.start_frame + "&end=" + item.end_frame}>
+          <Scissors size={15} />校对{item.has_children ? "镜头组" : "镜头"}
+        </Link>}
+    </div>
   </Modal>;
 }

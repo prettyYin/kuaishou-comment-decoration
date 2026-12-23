@@ -82,6 +82,18 @@ def snapshot(main, e, job=None, sub=None):
                 rows=rows, job=job.id if job else None, trial=bool(job and job.result["plan"]["trial"]))
 
 
+def with_opening(main, items, entries=None):
+    # Resolve the visible root on the current revision. Never persist a synthetic
+    # frame range which could become stale after a cut correction.
+    entries = entries or remix.timeline(main)
+    first = next((r for r in main.ranges if r.kind == "kol" and r.start_frame == 0), None)
+    opener = (remix.clip_library.Entry("kol", first.first_shot, first.last_shot, 0, first.end_frame,
+              {"name": "KOL/KOC 推荐段"}, True, [], []) if first else entries[0])
+    if any(i["frames"][0] < opener.end for i in items):
+        return items
+    return [snapshot(main, opener), *items]
+
+
 def donor_children(inputs, row):
     v = row.replacement
     if not v:
@@ -94,12 +106,13 @@ def donor_children(inputs, row):
         return row.start_ms + (donor.times[f]-donor.times[v.start_frame]) / v.speed
     return [dict(key=f"{row.start_frame}-{row.end_frame}/{a}-{b}", start_ms=time(a), end_ms=time(b),
                  slot=f"{row.start_frame}/{a}", first=1+sum(c <= a for c in donor.revision.cuts),
-                 name=v.edits[a].name if a in v.edits else v.name, children=[])
+                 name=v.edits[a].name if a in v.edits else v.name, children=[],
+                 speech=inputs.main.speech_between([time(a), time(b)]))
             for a, b in zip(points, points[1:])]
 
 
 class Studio:
-    def __init__(self, inputs, locks, history, trial, parent=None):
+    def __init__(self, inputs, locks, history, trial, parent=None, *, opening_unlocked=False):
         self.inputs, self.main, self.trial = inputs, inputs.main, trial
         info = remix.clip_engine._load_index(remix.media_path(self.main.source.work_key))
         denominator = info["time_base"][1]
@@ -112,6 +125,8 @@ class Studio:
             group = remix.clip_library.Entry("kol", r.first_shot, r.last_shot, r.start_frame, r.end_frame,
                                              {"name": "KOL/KOC 推荐段"}, True, [], children)
             self.nodes[code(group)] = group
+        if not opening_unlocked:
+            locks = with_opening(self.main, locks, self.entries)
         self.locks = {item["key"]: item for item in locks}
         for key, item in self.locks.items():
             e = self.nodes.get(key.split("/")[0])
@@ -343,7 +358,8 @@ class Studio:
             children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind != "kol"
                         else [node(c) for c in e.children])
             return dict(key=code(e), start_ms=self.main.times[e.start], end_ms=self.main.times[e.end],
-                        name=e.data["name"], first=e.first, last=e.last, children=children)
+                        name=e.data["name"], first=e.first, last=e.last, children=children,
+                        speech=self.main.speech(e.start, e.end, display=True))
         roots = {r.start_frame: self.nodes[f"{r.start_frame}-{r.end_frame}"] for r in self.ranges}
         return [node(roots.get(e.start, e)) for e in self.entries
                 if not any(r.start_frame < e.start < r.end_frame for r in self.ranges)]

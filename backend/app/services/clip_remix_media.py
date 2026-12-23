@@ -28,7 +28,15 @@ def _audio(path, info):
     return engine._audio_trim(info, info["frame_pts"][0], info["end_pts"]), None
 
 
-def render(source, plan, clips, output, preview, progress):
+def _clock_expr(times, start=0):
+    if len(times) == 1:
+        return str(round(times[0]*1000))
+    mid = len(times)//2
+    return (f"if(lt(N,{start+mid}),{_clock_expr(times[:mid], start)},"
+            f"{_clock_expr(times[mid:], start+mid)})")
+
+
+def render(source, plan, clips, output, preview, progress, *, main=None):
     info = engine._load_index(media_path(source.work_key))
     path = media_path(source.storage_key)
     clock = media.clock(info)
@@ -37,6 +45,10 @@ def render(source, plan, clips, output, preview, progress):
     source_args = [*engine._INPUT_OPTIONS, "-i", str(path)]
     graph, pins, keep, expected = [], [], [], []
     pieces = {c["at"]: c["files"] for c in clips}
+    painted, captions = {}, False
+    if main is not None:
+        from app.services import clip_captions
+        painted, captions = clip_captions.prepare(main, plan, clips, output.parent, w, h, progress)
     for row in plan.positions:
         a, b, v = row.start_frame, row.end_frame, row.replacement
         if not v:
@@ -60,7 +72,13 @@ def render(source, plan, clips, output, preview, progress):
             factor = (clock[b] - clock[a]) / v.duration_ms
             first = clock[a] + offset * factor
             factor *= part.get("stretch", 1)
-            expected.extend(first + (t-local[x])*factor for t in local[x:y])
+            mapped = [first + (t-local[x])*factor for t in local[x:y]]
+            expected.extend(mapped)
+            expression = f"round((PTS-STARTPTS)*{factor:.14f}+{first*1000:.6f})"
+            if fixed := painted.get((part["key"], x, y)):
+                file, idx = fixed
+                x, y = 0, y-x
+                expression = "'" + _clock_expr(mapped) + "'"
             i = len(pins) + 1
             pts = idx["frame_pts"]
             stop = pts[y] if y < len(pts) else idx["end_pts"]
@@ -72,8 +90,9 @@ def render(source, plan, clips, output, preview, progress):
             source_args.extend(["-i", str(file)])
             graph.append(
                 f"[{i}:{idx['video_stream']}]trim=start_pts={pts[x]}:end_pts={stop},"
-                f"settb=AVTB,setpts=round((PTS-STARTPTS)*{factor:.14f}+{first*1000:.6f}),"
-                f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,{base}[d{i}]")
+                f"settb=AVTB,setpts={expression},"
+                f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,{base}"
+                + (",ass=voice.ass" if captions else "") + f"[d{i}]")
             pins.append(f"[d{i}]")
     expected.append(clock[-1])
     if not pins or any(a >= b for a, b in zip(expected, expected[1:])):
@@ -102,7 +121,7 @@ def render(source, plan, clips, output, preview, progress):
     progress(30)
     engine._run([engine._tool("ffmpeg"), "-nostdin", "-v", "error", "-copyts", *source_args,
                  "-filter_complex_threads", "1", "-/filter_complex", str(script),
-                 *encode("[master]", output, 17), *encode("[proxy]", preview, 23)])
+                 *encode("[master]", output, 17), *encode("[proxy]", preview, 23)], cwd=output.parent)
     progress(78)
     media.verify(output, expected, info["has_audio"], copied_seconds=copied_seconds)
     progress(90)
@@ -122,7 +141,7 @@ def process(job_id, progress):
     root.mkdir(parents=True)
     with TemporaryDirectory(dir=root) as temp:
         full, proxy = Path(temp) / "movie.mp4", Path(temp) / "preview.mp4"
-        count = render(source, plan, result["inputs"]["clips"], full, proxy, progress)
+        count = render(source, plan, result["inputs"]["clips"], full, proxy, progress, main=inputs.main)
         with database.SessionLocal() as db:
             clip_remix.validate(db, db.get(ClipJob, job_id))
         for file in (full, proxy):

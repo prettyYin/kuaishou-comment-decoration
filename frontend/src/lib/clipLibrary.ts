@@ -2,6 +2,7 @@ import { api, apiRequest } from "@/lib/api";
 import type { PaginatedResponse } from "@/types/api";
 
 export interface Asset {
+  created_by: number;
   id: number;
   source_id: number;
   original_name: string;

@@ -9,13 +9,13 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from app.api.deps import DEMO_BRAND_CODE, apply_brand_scope, assert_not_pure_viewer
-from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Importer, Reader
+from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Importer, Reader, _check_removal
 from app.models import (
     Brand, BrandSpu, ClipAsset as Asset, ClipAssetAction as Action, ClipAssetGroup as Group, ClipAssetMember as Member,
     ClipAssetSearchTerm as Term, ClipLibraryImport as Import,
-    ClipNameAllocation, ClipRevision, ClipSource,
+    ClipNameAllocation, ClipRevision, ClipSource, ClipJob, utcnow_naive,
 )
-from app.schemas.clip_lab import ClipPortraitUnit
+from app.schemas.clip_lab import ClipDelete, ClipPortraitUnit
 from app.schemas.clip_library import (
     LibraryCandidates, LibraryDecision, LibraryPlan, LibraryPlanRequest,
     LibraryDetail, LibraryImportItem, LibraryItem, LibraryPage, LibraryRelated, LibraryRetry,
@@ -50,7 +50,8 @@ def _one(db, user, asset_id):
 
 def _item(asset, source):
     return LibraryItem(
-        id=asset.id, source_id=source.id, original_name=source.original_name, usage_count=asset.usage_count,
+        id=asset.id, source_id=source.id, created_by=source.created_by,
+        original_name=source.original_name, usage_count=asset.usage_count,
         original=asset.original, kind=asset.kind, display_name=asset.display_name,
         category=asset.category, subtype=asset.subtype, person=asset.person,
         duration_ms=asset.duration_ms, first_shot=asset.first_shot, last_shot=asset.last_shot,
@@ -206,6 +207,27 @@ def replacements(asset_id: int, user: Reader, db: DB, keep_others: bool = True,
     matches = pool.find(target, keep=keep_others, local=local, required=_words(required), duration=duration_ms)
     return LibraryCandidates(items=[_view_item(v, sources[v.asset.source_id]) for v in matches.choices],
                              reason=matches.reason, requires=sorted(target.field("requires")))
+
+
+@router.post("/delete")
+def remove_assets(payload: ClipDelete, user: Importer, db: DB):
+    ids = set(payload.ids)
+    rows = db.execute(_scope(db, user).where(Asset.id.in_(ids), Asset.active.is_(True))).all()
+    _check_removal(user, ids, [(source,) for _, source in rows])
+    # A running render revalidates its frozen inputs after encoding.
+    for result in db.scalars(select(ClipJob.result).where(
+            ClipJob.kind == "remix", ClipJob.status.in_(("queued", "processing")))):
+        for row in (result or {}).get("plan", {}).get("positions", []):
+            v = row.get("replacement")
+            if v and (v["asset_id"] in ids or any(e["asset_id"] in ids for e in v.get("edits", {}).values())):
+                raise HTTPException(409, "原料正在用于生成成片，请在任务结束后删除")
+    changed = db.execute(update(Asset).where(Asset.id.in_(ids), Asset.active.is_(True),
+                         Asset.deleted_at.is_(None)).values(deleted_at=utcnow_naive(), deleted_by=user.id, active=False))
+    if changed.rowcount != len(ids):
+        db.rollback()
+        raise HTTPException(409, "原料列表已变化，请刷新重试")
+    db.commit()
+    return {"deleted": len(ids)}
 
 
 @router.get("/{asset_id}")

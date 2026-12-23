@@ -44,9 +44,12 @@ class Movie:
             raise ValueError(STALE)
         return times
 
-    def speech(self, start, end):
+    def speech(self, start, end, *, display=False):
         # Same per-shot tolerance and ordered cue union as shotScript.indexScript.
         bounds = [self.times[n] for n in [start, *(c for c in self.revision.cuts if start < c < end), end]]
+        return self.speech_between(bounds, display=display)
+
+    def speech_between(self, bounds, *, display=True):
         words = []
         for line in self.lines:
             if line.get("origin") == "screen" or line.get("is_speech") is False:
@@ -55,6 +58,9 @@ class Movie:
             if a < b and any(min(y, b) - max(x, a) >= min(160, (b-a)/5, (y-x)/5)
                              for x, y in zip(bounds, bounds[1:])):
                 words.append(line["edit"] if line.get("edit") is not None else line["text"])
+        if display:
+            return "".join(("，" if i and not words[i-1].endswith(tuple("，。！？、…,.!?~～")) else "") + text
+                           for i, text in enumerate(words))
         return " ".join(words)
 
     @cached_property
@@ -309,10 +315,17 @@ def position(inputs, a, v, reason):
     return row
 
 
-def build(inputs, trial):
+def build(inputs, trial, *, keep_opening=True):
     main = inputs.main
     targets = [_target(main, e) for e in timeline(main)]
-    choices = match.allocate(list(_options(inputs, targets, trial)), _conflict)
+    options = list(_options(inputs, targets, trial))
+    if keep_opening:
+        stop = next((r.end_frame for r in main.ranges if r.kind == "kol" and r.start_frame == 0),
+                    targets[0].end_frame)
+        for i, target in enumerate(targets):
+            if target.start_frame < stop:
+                options[i] = match.Matches([], "已固定原画面")
+    choices = match.allocate(options, _conflict)
     rows = []
     for a, (v, reason) in zip(targets, choices):
         rows.append(position(inputs, a, v, reason))

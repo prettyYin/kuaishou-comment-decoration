@@ -70,6 +70,8 @@ export function ShotManager({ data, plan, busy, result, focus, pin, toggle, jump
             {!!selected.length && <span className="theme-text-accent">{own || n.key.includes("/") ? "替换" : selected.length+" 处替换"}</span>}
           </span>
           <span className="block text-sm font-medium mt-1 break-all">{n.name}</span>
+            {n.speech && !(expand && children.length) && <span className="block text-sm leading-relaxed mt-1 whitespace-pre-wrap break-words"
+              aria-label="原片口播稿">{n.speech}</span>}
           {change ? <span className="text-xs mt-1 block theme-text-accent break-all">
             → {change.original_name} · 第 {change.first_shot}{change.last_shot !== change.first_shot && "～"+change.last_shot} 镜 · {change.speed.toFixed(2)}×
           </span> : own && <span className="block text-xs mt-1 theme-text-muted">{row.reason}</span>}

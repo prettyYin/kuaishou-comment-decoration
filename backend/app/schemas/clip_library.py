@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 class LibraryItem(BaseModel):
     id: int
+    created_by: int
     source_id: int
     original_name: str
     kind: Literal["one_take", "kol", "demo", "part", "shot", "fragment"]

@@ -12,7 +12,7 @@ from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Reader, _one
 from app.config import settings
 from app.core.rbac import user_has_permissions
 from app.models import ClipJob, ClipOutputUsage
-from app.models.clip_studio import ClipOutput
+from app.models.clip_studio import ClipLocks, ClipOutput
 from app.schemas.clip_remix import RemixJob, RemixPlan, RemixRequest
 from app.services import clip_engine, clip_library, clip_library_media, clip_remix as remix
 from app.services.clip_lab_storage import media_path
@@ -32,13 +32,28 @@ def _checked():
         raise HTTPException(409, remix.STALE) from None
 
 
+def _require_script(db, source):
+    if not settings.CLIP_SCRIPTS or not source.stream_info.get("has_audio"):
+        return
+    status = db.scalar(select(ClipJob.status).filter_by(source_id=source.id, kind="script")
+                       .order_by(ClipJob.id.desc()).limit(1))
+    if status == "failed":
+        raise HTTPException(409, "口播稿识别失败，请在原料校对中重试识别")
+    if status != "ready":
+        raise HTTPException(409, "口播稿尚未准备好，请在识别完成后生成")
+
+
 def _plan(db, user, source_id, trial):
     source = _one(db, user, source_id, ready=True)[0]
+    if source.removed_at:
+        raise HTTPException(409, "原片已从原片库删除")
     if trial and not _developer(user):
         raise HTTPException(403, "带原字幕的试配仅供开发核对")
     with _checked():
         inputs = remix.Inputs(db, source)
-        return inputs, remix.build(inputs, trial)
+        lock = db.get(ClipLocks, (user.id, source_id))
+        unlocked = lock and lock.opening_unlocked and not any(i["frames"][0] == 0 for i in lock.items)
+        return inputs, remix.build(inputs, trial, keep_opening=not unlocked)
 
 
 @router.get("/sources/{source_id}/remix")
@@ -56,6 +71,7 @@ def _status(db, job):
 @router.post("/sources/{source_id}/remix")
 def create(source_id: int, payload: RemixRequest, db: DB, user: Exporter) -> RemixJob:
     inputs, plan = _plan(db, user, source_id, payload.trial)
+    _require_script(db, inputs.main.source)
     if plan.token != payload.token:
         raise HTTPException(409, remix.STALE)
     starts = set(payload.starts)

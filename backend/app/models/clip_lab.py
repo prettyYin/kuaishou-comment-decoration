@@ -28,6 +28,8 @@ class ClipSource(Base, TimestampMixin, SoftDeleteMixin):
     storage_key: Mapped[str] = mapped_column(String(180))
     stream_info: Mapped[dict | None] = mapped_column(JSON)
     work_key: Mapped[str | None] = mapped_column(String(180))
+    # Only the source picker. Published assets and past movies still need this archive.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime)
     version: Mapped[int] = mapped_column(Integer, default=0)
 
 

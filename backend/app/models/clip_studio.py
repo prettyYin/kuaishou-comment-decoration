@@ -1,7 +1,7 @@
 """User locks, render reservations and independent attribution for generated movies."""
 from datetime import datetime
 
-from sqlalchemy import JSON, ForeignKey, Index, String
+from sqlalchemy import JSON, ForeignKey, Index, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, BigIntType, MYSQL_TABLE_ARGS
@@ -14,6 +14,7 @@ class ClipLocks(Base):
     source_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_sources.id"), primary_key=True)
     version: Mapped[int]
     items: Mapped[list] = mapped_column(JSON)
+    opening_unlocked: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class ClipOutput(Base):

@@ -9,6 +9,7 @@ export interface ShotNode {
   start_ms: number;
   end_ms: number;
   name: string;
+  speech: string;
   children: ShotNode[];
 }
 export interface Pins {

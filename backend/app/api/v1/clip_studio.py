@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.background import BackgroundTask
 
 from app.api.v1.clip_lab import DB, Exporter, PRIVATE_MEDIA, Reader, _one, _sources
-from app.api.v1.clip_remix import _checked, _file, _job
+from app.api.v1.clip_remix import _checked, _file, _job, _require_script
 from app.config import settings
 from app.core.rbac import is_admin_or_super
 from app.models import ClipJob, ClipSource, utcnow_naive
@@ -24,7 +24,7 @@ from app.services import clip_engine, clip_library, clip_outputs as outputs, cli
 from app.services.clip_candidates import View
 from app.services.clip_combinations import recipe
 from app.services.clip_lab_storage import media_path
-from app.services.clip_studio import REVIEW, Studio, donor_children, snapshot
+from app.services.clip_studio import REVIEW, Studio, donor_children, snapshot, with_opening
 
 router = APIRouter(prefix="/clip-lab/studio", tags=["智能裂变"])
 
@@ -91,7 +91,8 @@ def _current(db, user, source, data):
     with _checked():
         try:
             studio = Studio(remix.Inputs(db, source), locks.items if locks else [],
-                            [d["pictures"] for d in prior], data.trial, parent)
+                            [d["pictures"] for d in prior], data.trial, parent,
+                            opening_unlocked=bool(locks and locks.opening_unlocked))
         except ValueError as exc:
             if str(exc) == REVIEW:
                 raise HTTPException(409, REVIEW) from None
@@ -142,12 +143,19 @@ def _pins(items):
     return [dict(key=i["key"], name=i["name"], job=i["job"]) for i in items]
 
 
+def _lock_state(db, source, items, version, unlocked):
+    if not unlocked:
+        with _checked():
+            items = with_opening(remix.movie(db, source), items)
+    return dict(version=version, pins=_pins(items), development=settings.CLIP_LAB_DEV)
+
+
 @router.get("/{source_id}/locks")
 def locks(source_id: int, user: Reader, db: DB):
-    _one(db, user, source_id)
+    source = _one(db, user, source_id, ready=True)[0]
     row = _locks(db, user, source_id)
-    return dict(version=row.version if row else 0, pins=_pins(row.items) if row else [],
-                development=settings.CLIP_LAB_DEV)
+    return _lock_state(db, source, row.items if row else [], row.version if row else 0,
+                       bool(row and row.opening_unlocked))
 
 
 @router.post("/{source_id}/locks")
@@ -157,6 +165,9 @@ def pin(source_id: int, data: Pin, user: Reader, db: DB):
     if (old.version if old else 0) != data.version:
         raise HTTPException(409, "固定状态已改变，请刷新后重试")
     items = [i for i in (old.items if old else []) if i["key"] != data.key]
+    unlocked = bool(old and old.opening_unlocked)
+    if data.remove and (not data.key or data.key.startswith("0-") and "/" not in data.key):
+        unlocked = True
     if not data.key:
         if not data.remove or not data.confirm:
             raise HTTPException(409, "请确认全部解绑")
@@ -195,13 +206,14 @@ def pin(source_id: int, data: Pin, user: Reader, db: DB):
             items.append(item)
     if old:
         saved = db.execute(update(ClipLocks).filter_by(user_id=user.id, source_id=source_id,
-                           version=data.version).values(items=items, version=data.version+1))
+                           version=data.version).values(items=items, version=data.version+1, opening_unlocked=unlocked))
         if not saved.rowcount:
             raise HTTPException(409, "固定状态已改变，请刷新后重试")
     else:
-        db.add(ClipLocks(user_id=user.id, source_id=source_id, items=items, version=1))
+        db.add(ClipLocks(user_id=user.id, source_id=source_id, items=items, version=1, opening_unlocked=unlocked))
+    state = _lock_state(db, source, items, data.version + 1, unlocked)
     _commit(db)
-    return dict(version=data.version+1, pins=_pins(items))
+    return state
 
 
 @router.post("/{source_id}/plan")
@@ -232,6 +244,9 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
 @router.post("/{source_id}/batches")
 def submit(source_id: int, data: Batch, user: Exporter, db: DB):
     source, _, _, brand, product, _ = _one(db, user, source_id, ready=True)
+    if source.removed_at and not data.parent:
+        raise HTTPException(409, "原片已从原片库删除")
+    _require_script(db, source)
     studio, version = _current(db, user, source, data)
     if studio.conflict and not data.confirm_pins:
         raise HTTPException(409, "当前固定与上版画面冲突，请确认后生成")

@@ -1,3 +1,4 @@
+import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -23,9 +24,11 @@ const initial = { brand: null as number | null, spu: null as number | null, cate
 const busy = (row: LibraryImport) => ["queued", "processing"].includes(row.status);
 const retryable = (row: LibraryImport) => ["failed", "partial"].includes(row.status);
 
-function Card({ item, show, filter }: { item: Asset; show: () => void; filter: () => void }) {
+function Card({ item, show, filter, check }: { item: Asset; show: () => void; filter: () => void;
+  check: ReturnType<typeof useCatalogDelete>["check"] }) {
   const label = item.subtype || item.category;
-  return <article className="glass-panel min-w-0 rounded-2xl overflow-hidden flex flex-col">
+  return <article className="relative glass-panel min-w-0 rounded-2xl overflow-hidden flex flex-col">
+    {check(item, item.display_name)}
     <button type="button" aria-label={"预览 " + item.display_name} onClick={show}
       className="relative isolate group flex items-center justify-center w-full overflow-hidden bg-slate-950 aspect-[1.55]">
       <AssetMedia item={item} />
@@ -78,6 +81,10 @@ export function ClipLibraryPage() {
     setFilter(old => ({ ...old, page: 1, ...change }));
   };
   const reload = () => setRefresh(n => n + 1);
+  const deletion = useCatalogDelete("assets", result?.items, filter, () => {
+    setSelected(undefined);
+    reload();
+  });
   useEffect(() => {
     const ctrl = new AbortController();
     const { signal } = ctrl;
@@ -91,6 +98,10 @@ export function ClipLibraryPage() {
           library.imports({ ...scope, page: importsPage }, signal),
         ]);
         if (signal.aborted) return;
+        if (!res.items.length && filter.page > 1) {
+          update({ page: Math.max(1, Math.ceil(res.total / 12)) });
+          return;
+        }
         setResult(res);
         setImports(records);
         setError("");
@@ -121,6 +132,7 @@ export function ClipLibraryPage() {
       <div className="flex flex-wrap gap-2">
         <Link className={button} to="/clip-lab/sources"><ArrowLeft size={15} />成片库</Link>
         <Link className={button} to="/clip-lab/outputs">裂变成片库</Link>
+        {deletion.bulk}
         <button className={button} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
           {failed.length > 0 ? <span className="badge-amber rounded-md px-1.5 text-xs">{failed.length} 异常</span> :
             active.length > 0 ? <LoaderCircle className="animate-spin" size={14} /> : null}
@@ -176,7 +188,7 @@ export function ClipLibraryPage() {
           </>}
         </div> :
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {result.items.map(item => <Card key={item.id} item={item} show={() => setSelected(item)}
+          {result.items.map(item => <Card key={item.id} item={item} check={deletion.check} show={() => setSelected(item)}
             filter={() => update({ source: item.source_id, name: item.original_name })} />)}
         </div>}
       {pages > 1 && <div className="flex items-center justify-center gap-3 text-sm">
@@ -185,7 +197,7 @@ export function ClipLibraryPage() {
         <button className={button} disabled={filter.page >= pages} onClick={() => update({ page: filter.page+1 })}>下一页<ChevronRight size={14} /></button>
       </div>}
     </section>
-    {selected && <LibraryPlayer initial={selected} search={filter.search} close={() => setSelected(undefined)} />}
+    {selected && <LibraryPlayer initial={selected} search={filter.search} close={() => setSelected(undefined)} remove={deletion.single} />}
     {panel && <Modal open onClose={() => { setPanel(false); setImportsPage(1); }} title="入库记录"
       subtitle="按成片汇总当前批次的处理结果。重试只检查本机文件，不会提交去字幕任务。">
       {allowRetry && failed.length > 0 && <button className={button} disabled={retrying}
