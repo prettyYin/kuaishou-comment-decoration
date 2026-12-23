@@ -163,6 +163,9 @@ def test_trial_only_with_permission_and_no_credit_for_download(
     job = client.post(url, headers=h, json=dict(token=plan["token"], trial=True, starts=[0])).json()
     assert clip_worker.process_one()
     link = f"{API}/remixes/{job['id']}"
+    db_session.get(ClipAsset, plan["positions"][0]["replacement"]["asset_id"]).active = False
+    db_session.commit()
+    assert client.get(link+"/preview", headers=h).content[4:8] == b"ftyp"
     assert client.post(link+"/exports", headers=h).content[4:8] == b"ftyp"
     assert not db_session.scalar(select(ClipOutputUsage))
     monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)

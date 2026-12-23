@@ -304,6 +304,36 @@ class Studio:
         plan.token = remix.digest([frozen, picture(picks), recipe(picks), list(self.locks.values())])
         return plan, frozen
 
+    def limits(self):
+        # Attribute the minimum reachable timeline, not the user's current manual choices.
+        space = self.space
+        minimum = (next(space.generate(min(space.capacity))) if space.capacity
+                   else [group[-1] for group in self.groups])
+        amounts = Counter()
+        for pick in minimum:
+            amounts[pick.row.start_frame] += pick.repeat
+        result = Counter()
+        for pick in minimum:
+            if pick.slot or not amounts[pick.row.start_frame]:
+                continue
+            reason = pick.row.reason
+            if pick.pinned:
+                key = "已固定"
+            elif pick.row.replacement:
+                key = "已确认重合"
+            elif "口型" in reason or "一镜到底" in reason:
+                key = "口型与一镜到底"
+            elif "时长" in reason:
+                key = "时长"
+            elif "同源" in reason:
+                key = "同源"
+            elif any(term in reason for term in ("暂无", "待开发者", "候选", "缺失")):
+                key = "无合格素材"
+            else:
+                key = "其他衔接与避重限制"
+            result[key] += amounts[pick.row.start_frame]
+        return result
+
     def tree(self, result=None):
         actual = {row.start_frame: row for row in result.positions if row.replacement} if result else {
             g[0].row.start_frame: g[0].row for g in self.groups

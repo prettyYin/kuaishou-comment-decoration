@@ -100,7 +100,7 @@ def recent(source_id: int, db: DB, user: Reader) -> list[int]:
 @router.get("/remixes/{job_id}")
 def status(job_id: int, db: DB, user: Reader) -> RemixJob:
     job = _job(db, user, job_id)
-    if job.status == "ready" and not job.result.get("studio"):
+    if job.status == "ready" and not job.result.get("studio") and not job.result["plan"]["trial"]:
         with _checked():
             remix.validate(db, job)
     return _status(db, job)
@@ -111,7 +111,9 @@ def _file(db, user, job_id, filename):
     if job.status != "ready":
         raise HTTPException(409, "替换视频尚未生成成功")
     with _checked():
-        plan = (RemixPlan.model_validate(job.result["plan"]) if job.result.get("studio")
+        # A sealed comparison survives a later clean edition replacing the catalogue
+        # entry. Legacy formal exports still require live validation before credit.
+        plan = (RemixPlan.model_validate(job.result["plan"]) if job.result.get("studio") or job.result["plan"]["trial"]
                 else remix.validate(db, job)[1])
         path = media_path(job.result["folder"] + "/" + filename)
         if (path.parent.parent != media_path(f"Remixes/{job.id}")

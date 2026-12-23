@@ -221,7 +221,7 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
     repeat = sum(p.repeat for p in selected)
     cap = studio.space.capacity
     return dict(plan=plan, version=version, pins=_pins(studio.locks.values()), tree=tree, conflict=studio.conflict,
-                capacity=list(cap.items()), repeat=repeat, total=studio.total, scale=studio.scale,
+                capacity=list(cap.items()), repeat=repeat, total=studio.total, scale=studio.scale, limits=studio.limits(),
                 estimate=outputs.estimate(source), available=outputs.available(db),
                 taken=studio.space.taken(selected), excess=studio.space.excess,
                 pinned=[p.row.start_frame for p in selected if p.pinned and not p.slot],
@@ -302,7 +302,12 @@ def outputs_list(user: Reader, db: DB, mine: bool | None = None, batch: str | No
         stmt = stmt.where(ClipOutput.job_id == job_id)
     items = []
     free = shutil.disk_usage(settings.CLIP_MEDIA_ROOT).free
-    for out, status, progress, error, brand, product in db.execute(stmt):
+    rows = db.execute(stmt).all()
+    parents = {out.parent_id for out, *_ in rows if out.parent_id}
+    visible_parents = set(db.scalars(select(ClipOutput.job_id).where(
+        ClipOutput.job_id.in_(parents), ClipOutput.deleted_at.is_(None),
+        ClipOutput.trial.is_(False) if not settings.CLIP_LAB_DEV else True))) if parents else set()
+    for out, status, progress, error, brand, product in rows:
         d = out.details
         items.append(dict(id=out.job_id, batch=out.batch, source=out.source_id, parent=out.parent_id,
                           trial=out.trial, name=d["name"], filename=out.filename, author=d["author"],
@@ -310,6 +315,7 @@ def outputs_list(user: Reader, db: DB, mine: bool | None = None, batch: str | No
                           time=out.submitted.isoformat(), repeat=d["repeat"]/d["total"],
                           seconds=d["total"]/d["scale"], replaced=d["replaced"], status=status, progress=progress,
                           paused=status == "queued" and free < out.estimate, error=error,
+                          parent_available=out.parent_id in visible_parents,
                           mine=out.user_id == user.id, manageable=admin or out.user_id == user.id))
     return dict(items=items, admin=admin)
 

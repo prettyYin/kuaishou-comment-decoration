@@ -150,3 +150,42 @@ def test_locked_donor_child_keeps_speed_and_sibling_needs_scene(pair, db_session
     assert _decoded_colors(ffmpeg, tmp_path/job.result["folder"]/"movie.mp4") == [2]*56+[0]*60+[1]*72
     assert len(list(db.scalars(select(ClipPlacement).filter_by(output_id=new, asset_id=shots[1].id)))) == 2
     assert db.get(ClipOutput, new).parent_id == first
+
+
+def test_capacity_matches_unique_enumeration_and_respects_over_limit():
+    from types import SimpleNamespace as NS
+    from app.services.clip_combinations import Pick, Space, picture, recipe
+
+    def choice(at, origin, asset=0, pinned=False):
+        row = NS(start_frame=at, replacement=NS(asset_id=asset, segment=None) if asset else None)
+        return Pick(row, str(asset), frozenset([origin]), 0 if asset else 1, pinned)
+
+    groups = [[choice(i, "same", 10+i), choice(i, "other", 20+i), choice(i, str(i))] for i in range(3)]
+    space = Space(groups, [])
+    assert space.capacity == {0: 6, 1: 12, 2: 6}
+    picks = list(space.generate(1))
+    assert len({tuple(picture(combo)) for combo in picks[:3]}) == 3
+    assert len({tuple(sorted(picture(combo).items())) for combo in picks}) == 12
+    used = picture(picks[0])
+    next_space = Space(groups, [used, used])
+    assert next_space.capacity[1] == 11
+    assert not any(picture(combo) == used for combo in next_space.generate(1))
+    assert next_space.resolve(recipe(picks[0])) is not None
+    locked = Space([[choice(i, "same", 100+i, True)] for i in range(3)] + [groups[0]], [])
+    assert locked.excess and locked.capacity == {0: 1, 1: 1}
+    assert next(locked.generate(0))[-1].origins == frozenset(["other"])
+
+
+def test_repeat_uses_union_of_confirmed_pictures_only():
+    from types import SimpleNamespace as NS
+    from app.services.clip_studio import repeated
+
+    main = NS(source=NS(id=1))
+    donor = NS(source=NS(id=2), times=[0, 20, 60, 100, 120, 140])
+    view = NS(start=0, end=5, profile=dict(copies=[
+        dict(token="one", start=0, end=3, offset=2),
+        dict(token="two", start=1, end=5, offset=0)]))
+    proof = {"one": [(3,5)], "two": [(1,3), (2,3)]}
+    assert repeated(view, donor, main, proof, 1400) == 1000
+    assert repeated(view, donor, main, {"one": [(6,7)]}, 1400) == 0
+    assert repeated(view, main, main, {}, 1400) == 1400
