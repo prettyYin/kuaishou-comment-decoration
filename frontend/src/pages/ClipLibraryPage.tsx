@@ -7,7 +7,7 @@ import {
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { Modal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
-import { AssetMedia, DownloadAsset, LibraryPlayer, duration, shotLabel } from "@/components/clip-lab/LibraryPlayer";
+import { AssetMedia, DownloadAsset, LibraryPlayer, duration } from "@/components/clip-lab/LibraryPlayer";
 import { library, type Asset, type LibraryImport } from "@/lib/clipLibrary";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
@@ -34,7 +34,6 @@ function Card({ item, show, filter }: { item: Asset; show: () => void; filter: (
       <span className="relative bg-black/35 text-white rounded-full size-11 border border-white/60 grid place-items-center transition group-hover:scale-110 group-hover:bg-black/65">
         <Play size={17} fill="currentColor" className="ml-0.5" />
       </span>
-      <span className="absolute font-medium text-xs text-white left-3 bottom-3">{shotLabel(item)}</span>
       <span className="absolute font-medium text-xs text-white right-3 bottom-3 tabular-nums">{duration(item)}</span>
     </button>
     <div className="p-4 flex flex-col gap-2 flex-1">
@@ -42,10 +41,9 @@ function Card({ item, show, filter }: { item: Asset; show: () => void; filter: (
         {item.display_name}
       </button>
       <button title={"按来源筛选 · " + item.original_name} onClick={filter}
-        className="text-xs theme-text-muted hover:underline truncate text-left">{item.original_name}</button>
+        className="text-xs theme-text-muted hover:underline truncate text-left">来源：{item.original_name}</button>
       <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs theme-text-muted">
-        <span>{item.original ? "保留原字幕" : "已去字幕"}</span>
-        <span>·</span><span>裂变引用 {item.usage_count} 次</span>
+        <span>裂变引用 {item.usage_count} 次</span>
         {item.person && <span>{item.person}</span>}
       </div>
       <div className="flex items-center gap-2 pt-2 mt-auto">
@@ -160,7 +158,7 @@ export function ClipLibraryPage() {
             <option value="">全部子类</option><option>状态展示</option><option>妆前妆后</option>
           </select>}
         {filter.source && <button className={button + " max-w-full"} onClick={() => update({ source: undefined, name: "" })}>
-          <span className="truncate">{filter.name}</span><X size={13} /></button>}
+          <span className="truncate">来源：{filter.name}</span><X size={13} /></button>}
         {(filter.search || filter.source || filter.category) && <button className="text-xs theme-text-accent px-2"
           onClick={() => update({ ...initial, brand: filter.brand, spu: filter.spu })}>清空筛选</button>}
       </div>

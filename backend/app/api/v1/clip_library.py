@@ -294,8 +294,9 @@ def _file(db, asset, source, mode, name=None):
 
 
 @router.get("/{asset_id}/cover")
-def cover(asset_id: int, user: Reader, db: DB) -> FileResponse:
-    return _file(db, *_one(db, user, asset_id), "cover")
+def cover(asset_id: int, user: Reader, db: DB, segment: int | None = None) -> FileResponse:
+    asset, source = _one(db, user, asset_id)
+    return _file(db, _view(asset, segment).media(), source, "cover")
 
 
 @router.get("/{asset_id}/preview")

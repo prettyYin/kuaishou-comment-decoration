@@ -213,6 +213,12 @@ def test_catalog_partial_groups_segments_and_reimport(scene, db_session, client,
     assert children[-1]["segment"] == 0 and children[-1]["duration_ms"] == 700
     url = f"{URL}/{before[-1]}"
     assert [i["segment"] for i in client.get(url, headers=h).json()["segments"]] == [0, 2]
+    assert client.get(url + "/cover?segment=1", headers=h).status_code == 404
+    cover = tmp_path / "makeup.jpg"
+    cover.write_bytes(client.get(url + "/cover?segment=2", headers=h).content)
+    pixel = _ff(ffmpeg, "-i", cover, "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
+    colors = _decoded_colors(ffmpeg, tmp_path / s.storage_key)
+    assert pixel.index(max(pixel)) == colors[316] != colors[282]
     assert client.get(url + "/preview?segment=1", headers=h).status_code == 404
     assert client.get(url + "/preview?segment=0", headers=h).is_success
     assert client.post(url + "/exports?segment=-1", headers=h).status_code == 404
