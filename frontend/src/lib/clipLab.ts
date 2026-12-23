@@ -140,7 +140,7 @@ export interface Recommendations {
   editable: boolean;
   one_takes: ShotRange[];
   groups: Recommendation[];
-  actions: (ShotRange & { parts?: (ShotRange & { selling_point: string })[] })[];
+  actions: (ShotRange & { parts?: ShotRange[] })[];
 }
 
 const path = "/api/v1/clip-lab";

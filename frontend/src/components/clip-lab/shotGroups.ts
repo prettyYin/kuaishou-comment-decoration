@@ -5,7 +5,6 @@ import type { Segment } from "./reviewClock";
 export type Fold = ShotRange & {
   key: string;
   kind: "kol" | "action";
-  selling_point?: string;
   tint: CSSProperties;
   expanded: boolean;
 };

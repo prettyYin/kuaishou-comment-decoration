@@ -13,6 +13,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from app.models import ClipRevision, ClipSource
+from app.services.clip_action_names import add_library_names
 from app.services.clip_engine import RESIDUAL_FRAMES
 from app.services.clip_lab_storage import media_path
 from app.services.clip_thumbnails import MANIFEST, sheet_name
@@ -307,11 +308,14 @@ def classify(work: Path, bounds: list[int], examples: list[Example], barriers: s
         run.append(current)
     if group := _group(run):
         groups.append(group)
-    return _sequences(groups, known, barriers, sequences or [])
+    groups = _sequences(groups, known, barriers, sequences or [])
+    for group in groups:
+        add_library_names(group)
+    return groups
 
 
 def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[int]) -> list[dict]:
-    """Keep names and matching evidence private. Publish spans and approved selling points."""
+    """Keep names, selling points and matching evidence private. Publish only ranges."""
     try:
         bank = examples_path(source.brand_id, source.spu_id)
         if not bank.is_file() or not source.work_key:
@@ -322,7 +326,7 @@ def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[in
             return []
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
-        identity = dict(engine=ENGINE, grouping=3, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=3, naming=1, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
                         examples=hashlib.sha256(raw).hexdigest())

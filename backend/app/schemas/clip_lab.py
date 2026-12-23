@@ -163,12 +163,8 @@ class ClipShotRange(BaseModel):
     last_shot: int
 
 
-class ClipSellingPoint(ClipShotRange):
-    selling_point: str
-
-
 class ClipActionSequence(ClipShotRange):
-    parts: list[ClipSellingPoint]
+    parts: list[ClipShotRange]
 
 
 class ClipOriginal(ClipShotRange):

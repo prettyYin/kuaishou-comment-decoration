@@ -20,8 +20,7 @@ export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
 type DisplayGroup = Recommendation & Fold;
-export const foldTitle = (g: Fold) => [shotRange(g), g.kind === "kol" ? groupName : g.selling_point]
-  .filter(Boolean).join(" · ");
+export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "kol" ? " · " + groupName : "");
 
 export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: boolean, segments: Segment[]) {
   const { can } = useAuth();

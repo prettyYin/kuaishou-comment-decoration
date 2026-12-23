@@ -9,6 +9,7 @@ import pytest
 
 from app.config import settings
 from app.services import clip_actions as actions
+from app.services.clip_action_names import add_library_names
 from app.services.clip_thumbnails import MANIFEST, sheet_name
 from scripts.clip_actions import build
 
@@ -50,6 +51,9 @@ def test_actions_transfer_without_source_id_and_keep_independent_occurrences(tmp
     bounds, examples = demo
     group, = actions.classify(tmp_path, bounds, examples, set())
     assert group["name"] == "抹黑眼圈_单手抹开_展示美好"
+    assert group["display_name"] == group["name"]
+    assert group["children"][1]["display_name"] == "眼下_单手抹开"
+    assert {"黑眼圈", "眼下", "单手抹开", "展示美好"} <= set(group["search_terms"])
     assert group["category"] == ["使用演示", "眼下遮瑕"]
     assert [m["shot"] for m in group["children"]] == [1, 2, 3]
     frames = [cv2.imdecode(np.frombuffer((tmp_path / sheet_name(i)).read_bytes(), np.uint8), 0)[:, :144]
@@ -245,9 +249,50 @@ def test_sequence_reuses_ordered_groups_with_no_gaps_or_crossing_barriers(tmp_pa
     assert [(g["first_shot"], g["last_shot"], g["selling_point"]) for g in group["parts"]] == [
         (2, 3, "遮盖"), (4, 5, "防水")]
     assert group["name"] == "点涂鼻翼_展示美好_涂抹脸颊_粉扑拍开"
+    assert {"点涂鼻翼", "粉扑拍开", "遮盖", "防水"} <= set(group["search_terms"])
+    assert all("search_terms" in shot for shot in group["children"])
+    assert all("防水" not in shot["search_terms"] for shot in group["children"])
     for separate in (detect(first + second, {20}), detect(second + first),
                      detect(first + [_texture(21)] + second)):
         assert len(separate) == 2 and all("parts" not in g for g in separate)
+
+
+def test_library_short_names_preserve_searchable_details_without_crossing_parts():
+    def part(category, purpose, actions):
+        return dict(category=["使用演示", category], selling_point=purpose,
+                    name="_".join(actions), children=[dict(name=action) for action in actions])
+
+    first = part("面部遮瑕", "遮盖", ["指示遮瑕部位", "点涂鼻翼", "点涂脸颊_点涂下颌", "单手抹开", "展示美好"])
+    last = part("全脸底妆", "防水", ["涂抹眼下", "涂抹脸颊", "涂抹额头", "粉扑拍开", "展示美好"])
+    full_name = first["name"] + "_" + last["name"]
+    group = dict(category=["使用演示", "连续演示"], name=full_name, parts=[first, last],
+                 children=first["children"] + last["children"])
+    add_library_names(group)
+    assert group["name"] == full_name
+    assert group["display_name"] == "多部位点涂_单手抹开_全脸上妆_粉扑拍开"
+    assert first["display_name"] == "多部位点涂_单手抹开_展示美好"
+    assert last["display_name"] == "全脸上妆_粉扑拍开_展示美好"
+    assert {"遮盖", "防水", "鼻翼", "下颌", "额头", "粉扑", *full_name.split("_")} <= set(group["search_terms"])
+    assert not {"防水", "粉扑拍开"} & set(first["search_terms"])
+    assert not {"遮盖", "点涂鼻翼"} & set(last["search_terms"])
+    assert {"点涂脸颊", "点涂下颌", "下颌"} <= set(first["children"][2]["search_terms"])
+    assert "鼻翼" not in first["children"][2]["search_terms"]
+    assert last["children"][-1]["display_name"] == "全脸_展示美好"
+    before = json.dumps(group)
+    add_library_names(group)
+    assert json.dumps(group) == before
+
+
+def test_titles_only_combine_distinct_sites_and_known_context():
+    group = dict(category=["使用演示", "新动作"], name="点涂鼻翼_点涂脸颊_点涂鼻翼",
+                 children=[dict(name="展示美好")])
+    add_library_names(group)
+    assert group["display_name"] == group["name"]
+    assert group["children"][0]["display_name"] == "展示美好"
+    group["name"] = "眼下画色块_擦拭色块_涂抹遮瑕_粉扑拍开_展示遮盖对比"
+    add_library_names(group)
+    assert len(group["display_name"].split("_")) == 4
+    assert "擦拭色块" in group["search_terms"]
 
 
 def test_local_index_scoping_cache_and_edited_shots(tmp_path, monkeypatch, demo):

@@ -349,11 +349,11 @@ def test_action_names_are_private_even_when_speech_is_disabled(
     assert result["status"] == "disabled" and result["actions"] == [span]
 
     full = dict(start_frame=0, end_frame=30, first_shot=1, last_shot=4)
-    parts = [dict(start_frame=0, end_frame=12, first_shot=1, last_shot=2, selling_point="遮盖"),
-             dict(**span, selling_point="防水")]
+    parts = [dict(start_frame=0, end_frame=12, first_shot=1, last_shot=2), span]
     monkeypatch.setattr(clip_lab, "material_groups", lambda *args: [
-        dict(**full, name="连续演示", children=[], parts=[
-            dict(**p, name="内部动作", children=[{"distance": 4}]) for p in parts
+        dict(**full, name="连续演示", display_name="整组短名", search_terms=["遮盖", "防水"], children=[], parts=[
+            dict(**p, name="内部动作", display_name="短名", search_terms=[point], selling_point=point,
+                 children=[{"distance": 4}]) for p, point in zip(parts, ["遮盖", "防水"])
         ])
     ])
     result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
