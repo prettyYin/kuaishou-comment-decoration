@@ -7,11 +7,37 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 
+def _interval_signature(work: Path, start: int, end: int) -> str:
+    """Developer-only sample for an interval whose midpoint isn't on the review sheet."""
+    import cv2
+
+    from app.services.clip_actions import action_crop, signature
+
+    cap = cv2.VideoCapture(str(work / "preview.mp4"))
+    try:
+        pair = []
+        for pos in (start, (start + end - 1) // 2):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, pos)
+            ok, image = cap.read()
+            if not ok or round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != pos + 1:
+                raise ValueError(f"无法提取原料区间第 {pos} 帧")
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            scale = 256 / max(gray.shape)
+            pair.append(action_crop(cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)))
+        return signature(pair)
+    finally:
+        cap.release()
+
+
 def build(path: Path, db) -> Path:
     from sqlalchemy import select
 
     from app.models import ClipRevision, ClipSource
-    from app.services.clip_actions import Action, DemoPart, DemoSequence, Example, examples_path, publish, samples, signature
+    from app.services.clip_actions import (
+        Action, DemoPart, DemoSequence, Example, Portrait, PortraitCut, PortraitExample,
+        examples_path, publish, samples, signature,
+    )
+    from app.services.clip_engine import RESIDUAL_FRAMES
     from app.services.clip_lab_storage import media_path
 
     class Label(Action):
@@ -36,25 +62,44 @@ def build(path: Path, db) -> Path:
         version: int = Field(gt=0)
         parts: list[Part] = Field(min_length=2)
 
+    class Reference(BaseModel):
+        source_id: int = Field(gt=0)
+        version: int = Field(gt=0)
+        first_shot: int = Field(gt=0)
+
+    class Boundary(Reference):
+        boundary: int = Field(gt=0)
+
+    class PortraitLabel(Portrait):
+        references: list[Reference] = Field(min_length=1)
+
     class Training(BaseModel):
         brand_id: int = Field(gt=0)
         spu_id: int = Field(gt=0)
         examples: list[Label] = Field(default_factory=list)
         display_runs: list[DisplayRun] = Field(default_factory=list)
         sequences: list[SequenceLabel] = Field(default_factory=list)
+        portraits: list[PortraitLabel] = Field(default_factory=list)
+        portrait_cuts: list[Boundary] = Field(default_factory=list)
 
     training = Training.model_validate_json(path.read_bytes())
-    if not training.examples and not training.display_runs:
+    if not training.examples and not training.display_runs and not training.portraits:
         raise ValueError("样本表为空，未替换本机动作词库")
     examples, memberships, sequences = {}, {}, []
-    annotations = [*training.examples, *training.display_runs, *training.sequences]
+    variants = {p.family_key: [] for p in training.portraits}
+    if len(variants) != len(training.portraits):
+        raise ValueError("同一画面的不同剪法请放在同一条人物展示标注下")
+    owners, corrections = {}, []
+    annotations = [*training.examples, *training.display_runs, *training.sequences, *training.portrait_cuts,
+                   *(r for p in training.portraits for r in p.references)]
     for sid, version in sorted({(x.source_id, x.version) for x in annotations}):
         source, revision = db.execute(select(ClipSource, ClipRevision).join(
             ClipRevision, ClipRevision.source_id == ClipSource.id
         ).where(ClipSource.id == sid, ClipSource.deleted_at.is_(None), ClipRevision.version == version,
                 ClipSource.brand_id == training.brand_id, ClipSource.spu_id == training.spu_id)).one()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
-        frames = dict(samples(media_path(source.work_key), bounds))
+        work = media_path(source.work_key)
+        frames = dict(samples(work, bounds))
 
         def fingerprint(shot):
             if shot not in frames:
@@ -100,6 +145,42 @@ def build(path: Path, db) -> Path:
                 parts.append(DemoPart(selling_point=part.selling_point,
                                       signatures=[fingerprint(n) for n in range(part.first_shot, after)]))
             sequences.append(DemoSequence(parts=parts))
+        adjusted = {}
+        for cut in training.portrait_cuts:
+            if (cut.source_id, cut.version) != (sid, version):
+                continue
+            i = cut.first_shot
+            if i not in frames or i + 1 not in frames or i in adjusted or i + 1 in adjusted:
+                raise ValueError("原料边界必须对应两个可用且未调整的相邻镜头")
+            left, old, right = bounds[i - 1:i + 2]
+            if min(cut.boundary - left, right - cut.boundary) <= RESIDUAL_FRAMES:
+                raise ValueError("原料边界超过区间或会生成过短镜头")
+            sigs = (_interval_signature(work, left, cut.boundary), _interval_signature(work, cut.boundary, right))
+            corrections.append(PortraitCut(content_sha256=source.content_sha256, original=(left, old, right),
+                                           boundary=cut.boundary, signatures=sigs))
+            adjusted.update(enumerate(sigs, i))
+        singles = set()
+        for p in training.portraits:
+            for ref in p.references:
+                if (ref.source_id, ref.version) != (sid, version):
+                    continue
+                if len(p.actions) == 1:
+                    singles.add(ref.first_shot)
+                row = []
+                for step in range(len(p.actions)):
+                    shot = ref.first_shot + step
+                    key = adjusted.get(shot) or fingerprint(shot)
+                    owner = (p.family_key, step)
+                    if owners.setdefault(key, owner) != owner:
+                        raise ValueError("同一画面存在冲突的人物展示标注")
+                    row.append(key)
+                variants[p.family_key].append(row)
+        if not adjusted.keys() <= singles:
+            raise ValueError("原料边界两侧均须独立标注为单镜")
+    if owners.keys() & examples.keys():
+        raise ValueError("同一画面不能同时标为使用演示和独立人物展示")
+    portraits = [PortraitExample(**p.model_dump(exclude={"references"}), variants=variants[p.family_key])
+                 for p in training.portraits]
     for seq in sequences:
         if any(key not in examples for part in seq.parts for key in part.signatures):
             raise ValueError("连续演示含未标注的动作，未替换本机动作词库")
@@ -108,7 +189,9 @@ def build(path: Path, db) -> Path:
     dest = examples_path(training.brand_id, training.spu_id)
     dest.parent.mkdir(parents=True, exist_ok=True)
     publish(dest, dict(brand_id=training.brand_id, spu_id=training.spu_id, examples=list(examples.values()),
-                       sequences=[s.model_dump() for s in sequences]))
+                       sequences=[s.model_dump() for s in sequences],
+                       portraits=[p.model_dump() for p in portraits],
+                       portrait_cuts=[c.model_dump() for c in corrections]))
     return dest
 
 

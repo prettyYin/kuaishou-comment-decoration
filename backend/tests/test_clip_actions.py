@@ -315,3 +315,89 @@ def test_local_index_scoping_cache_and_edited_shots(tmp_path, monkeypatch, demo)
     assert not actions.material_groups(source, revision, set())
     path.write_text("{")
     assert not actions.material_groups(source, revision, set())
+
+
+def test_portraits_match_whole_sequences_and_keep_reused_singles_separate(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    a = _texture(12)
+    b = np.roll(a, 10, axis=0)
+    c, d = _texture(72), _texture(34)
+    bounds = _scene(work, [a, b, c, d])
+    db = Mock()
+    db.execute.return_value.one.return_value = (
+        SimpleNamespace(stream_info={"frame_count": bounds[-1]}, work_key="work"),
+        SimpleNamespace(cuts=bounds[1:-1]),
+    )
+    def ref(shot):
+        return dict(source_id=1, version=2, first_shot=shot)
+
+    training = dict(brand_id=2, spu_id=3, portraits=[
+        dict(family_key="car", scene="车内", subtype="状态展示", actions=["侧脸远望", "闭眼睁眼"],
+             keywords=["侧脸"], references=[ref(1)]),
+        dict(family_key="mirror", scene="镜前", subtype="妆前妆后", actions=["变妆"], references=[ref(3)]),
+        dict(family_key="street", scene="街头", subtype="状态展示", actions=["微笑"], references=[ref(4)]),
+    ])
+    path = tmp_path / "labels.json"
+    actions.publish(path, training)
+    bank = build(path, db)
+    published = bank.read_bytes()
+    assert "source_id" not in str(json.loads(published)["portraits"])
+    # Reorder and repeat in a different source. Only the taught pair folds.
+    bounds = _scene(work, [c, d, d, a, b, _texture(51), b, a])
+    source = SimpleNamespace(id=22, brand_id=2, spu_id=3, work_key="work",
+                             stream_info={"frame_count": bounds[-1]})
+    rev = SimpleNamespace(version=4, cuts=bounds[1:-1])
+    units = actions.material_units(source, rev, set())
+    assert [(u["first_shot"], u["last_shot"]) for u in units] == [(1, 1), (2, 2), (3, 3), (4, 5)]
+    assert units[0]["category"] == ["人物形象展示", "妆前妆后"]
+    assert units[1]["family_key"] == units[2]["family_key"] == "street"
+    assert units[1]["start_frame"] != units[2]["start_frame"]
+    group, = actions.material_groups(source, rev, set())
+    assert group["name"] == "车内_侧脸远望_闭眼睁眼"
+    assert "侧脸" in group["search_terms"]
+    assert [c["shot"] for c in group["children"]] == [4, 5]
+    assert not actions.material_groups(source, rev, {40})
+    assert len(actions.material_units(source, rev, {40})) == 3
+    _scene(work, [a, b, c, d])
+    training["portraits"][2]["references"] = [ref(3)]
+    actions.publish(path, training)
+    with pytest.raises(ValueError, match="冲突"):
+        build(path, db)
+    assert bank.read_bytes() == published
+
+
+def test_portrait_boundary_is_private_and_scoped_to_source_and_original_cuts(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    bounds = _scene(work, [_texture(1), _texture(2)])
+    source = SimpleNamespace(id=1, brand_id=2, spu_id=3, work_key="work",
+                             content_sha256="a"*64, stream_info={"frame_count": 20})
+    rev = SimpleNamespace(version=1, cuts=[10])
+    db = Mock()
+    db.execute.return_value.one.return_value = (source, rev)
+    training = dict(brand_id=2, spu_id=3, portraits=[
+        dict(family_key=key, scene=scene, subtype=kind, actions=[action],
+             references=[dict(source_id=1, version=1, first_shot=i)])
+        for i, key, scene, kind, action in [(1, "a", "室内", "状态展示", "微笑拨发"),
+                                             (2, "b", "正脸", "妆前妆后", "抬眼变妆")]
+    ], portrait_cuts=[dict(source_id=1, version=1, first_shot=1, boundary=7)])
+    path = tmp_path / "labels.json"
+    actions.publish(path, training)
+    monkeypatch.setattr("scripts.clip_actions._interval_signature",
+                        lambda work, start, end: actions.signature([_texture(start+27), _texture(end+57)]))
+    build(path, db)
+    units = actions.material_units(source, rev, set())
+    assert [(u["start_frame"], u["end_frame"]) for u in units] == [(0, 7), (7, 20)]
+    assert [u["review_range"] for u in units] == [[0, 10], [10, 20]]
+    assert rev.cuts == bounds[1:-1] and not actions.material_groups(source, rev, set())
+    assert not actions.material_units(source, rev, {10})
+    assert not actions.material_units(source, SimpleNamespace(version=2, cuts=[9]), set())
+    source.content_sha256 = "b"*64
+    assert not actions.material_units(source, rev, set())
+    training["portrait_cuts"][0]["boundary"] = 1
+    actions.publish(path, training)
+    with pytest.raises(ValueError, match="过短"):
+        build(path, db)

@@ -6,11 +6,12 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
 import cv2
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.models import ClipRevision, ClipSource
 from app.services.clip_action_names import add_library_names
@@ -24,6 +25,9 @@ MAX_DISTANCE = 128  # At most one quarter of the two 256-bit hashes may differ.
 FRAME_DISTANCE = 40  # At least one view must still closely match the example.
 ANCHOR_DISTANCE = 92
 LABEL_MARGIN = 18
+Label = TypeVar("Label")
+Signature = Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
+Word = Annotated[str, Field(min_length=1, max_length=40)]
 
 
 class Action(BaseModel):
@@ -33,7 +37,7 @@ class Action(BaseModel):
 
 
 class Example(Action):
-    signature: str = Field(pattern=r"^[0-9a-f]{128}$")
+    signature: Signature
     # Indices are local to a single compiled product vocabulary.
     display_sets: list[int] = Field(default_factory=list)
 
@@ -47,6 +51,34 @@ class DemoSequence(BaseModel):
     parts: list[DemoPart] = Field(min_length=2)
 
 
+class Portrait(BaseModel):
+    """An independent character shot or sequence. A family links related edits, not people."""
+    family_key: Word
+    subtype: Literal["状态展示", "妆前妆后"]
+    scene: Word
+    actions: list[Word] = Field(min_length=1)
+    keywords: list[Word] = Field(default_factory=list)
+
+
+class PortraitExample(Portrait):
+    # A second edit may have a different midpoint even when its first frame is identical.
+    variants: list[list[Signature]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def complete_variants(self):
+        if any(len(row) != len(self.actions) for row in self.variants):
+            raise ValueError("每条人物展示样本须按顺序覆盖全部子镜")
+        return self
+
+
+class PortraitCut(BaseModel):
+    """Developer-reviewed boundary for two single units on one exact source interval."""
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    original: tuple[int, int, int]
+    boundary: int
+    signatures: tuple[Signature, Signature]
+
+
 def examples_path(brand_id: int, spu_id: int) -> Path:
     return media_path(f"ActionExamples/{brand_id}/{spu_id}/{ENGINE}.json")
 
@@ -58,6 +90,13 @@ def publish(path: Path, data: dict) -> None:
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def action_crop(frame):
+    """Omit the usual title, subtitle and corner-mark areas."""
+    h, w = frame.shape
+    crop = frame[round(.17 * h):round(.72 * h), w // 18:w - w // 18]
+    return cv2.resize(crop, (128, 141), interpolation=cv2.INTER_AREA)
 
 
 def samples(work: Path, bounds: list[int]):
@@ -81,10 +120,8 @@ def samples(work: Path, bounds: list[int]):
                 page = sheet
                 h, w = image.shape[0] // rows, image.shape[1] // columns
             r, c = divmod(slot, columns)
-            # Avoid the usual title, subtitle and corner-mark areas.
             top, left = r * h, c * w
-            crop = image[top + round(.17 * h):top + round(.72 * h), left + w // 18:left + w - w // 18]
-            pair.append(cv2.resize(crop, (128, 141), interpolation=cv2.INTER_AREA))
+            pair.append(action_crop(image[top:top + h, left:left + w]))
         yield shot, pair
 
 
@@ -96,7 +133,7 @@ def signature(pair) -> str:
     return np.packbits(bits).tobytes().hex()
 
 
-def _recognize(key: int, bank: list[tuple[int, Action]]) -> tuple[int, int, Action | None]:
+def _recognize(key: int, bank: list[tuple[int, Label]]) -> tuple[int, int, Label | None]:
     """Keep the nearest distance to distinguish novel views from ambiguous labels."""
     distances = [((key ^ ref).bit_count(), ref, action) for ref, action in bank]
     distance, ref, best = min(distances, key=lambda item: item[0])
@@ -275,24 +312,90 @@ def _sequences(groups: list[dict], known: dict[int, Match], barriers: set[int],
     return out
 
 
+def _portraits(views: dict, bounds: list[int], barriers: set[int],
+               portraits: list[PortraitExample], corrections: list[PortraitCut]) -> list[dict]:
+    """Accept a complete, explicitly taught sequence. Adjacent singles stay independent."""
+    # Reuse a private boundary only while both original shots still exist.
+    effective = bounds.copy()
+    adjusted = {}
+    for cut in corrections:
+        start, old, end = cut.original
+        if old not in bounds or old in barriers or not start < cut.boundary < end:
+            continue
+        i = bounds.index(old)
+        if bounds[i - 1:i + 2] == [start, old, end] and i in views and i + 1 in views:
+            effective[i] = cut.boundary
+            adjusted.update((n, int(sig, 16)) for n, sig in enumerate(cut.signatures, i))
+
+    bank = [(int(sig, 16), (i, step)) for i, p in enumerate(portraits)
+            for variant in p.variants for step, sig in enumerate(variant)]
+    matched = {}
+    for shot, (key, _) in views.items():
+        distance, _, label = _recognize(adjusted.get(shot, key), bank)
+        if label is not None and distance <= ANCHOR_DISTANCE:
+            matched[shot] = (*label, distance)
+
+    units = []
+    for first, (index, step, _) in matched.items():
+        if step:
+            continue
+        portrait = portraits[index]
+        last = first + len(portrait.actions) - 1
+        if any(f in barriers for f in bounds[first:last]):
+            continue
+        if any(matched.get(first + j, ())[:2] != (index, j) for j in range(len(portrait.actions))):
+            continue
+        if last > first:
+            if any(n in adjusted for n in range(first, last + 1)):
+                continue
+            features = [list(_features(views[n][1])) for n in range(first, last + 1)]
+            if not all(_continuous(a, b) for a, b in zip(features, features[1:])):
+                continue
+        children = [dict(shot=n, start_frame=bounds[n - 1], end_frame=bounds[n],
+                         name=action, distance=matched[n][2])
+                    for n, action in enumerate(portrait.actions, first)]
+        title = "_".join([portrait.scene, *portrait.actions])
+        unit = dict(first_shot=first, last_shot=last, start_frame=effective[first - 1], end_frame=effective[last],
+                    category=["人物形象展示", portrait.subtype], family_key=portrait.family_key, name=title,
+                    children=children if last > first else [])
+        if first == last:
+            unit["distance"] = matched[first][2]
+        if first in adjusted:
+            unit["review_range"] = [bounds[first - 1], bounds[first]]
+        add_library_names(unit)
+        unit["search_terms"] = list(dict.fromkeys(["人物形象展示", *unit["search_terms"], *portrait.keywords]))
+        units.append(unit)
+    return units
+
+
 def classify(work: Path, bounds: list[int], examples: list[Example], barriers: set[int],
-             sequences: list[DemoSequence] | None = None) -> list[dict]:
-    if not examples:
+             sequences: list[DemoSequence] | None = None, portraits: list[PortraitExample] | None = None,
+             portrait_cuts: list[PortraitCut] | None = None) -> list[dict]:
+    if not examples and not portraits:
         return []
     bank = [(int(e.signature, 16), Action.model_validate(e.model_dump())) for e in examples]
     memberships = {int(e.signature, 16): frozenset(e.display_sets) for e in examples
                    if e.display_sets and (e.stage == 3 and e.name == "展示美好"
                                           or e.stage == 2 and e.name.endswith("_展示美好"))}
-    known, unmatched = {}, {}
+    known, unmatched, views = {}, {}, {}
     for shot, pair in samples(work, bounds):
-        distance, ref, action = _recognize(int(signature(pair), 16), bank)
+        key = int(signature(pair), 16)
+        distance, ref, action = _recognize(key, bank) if bank else (MAX_DISTANCE + 1, None, None)
         if action is not None:
             sets = memberships.get(ref, frozenset()) if distance <= ANCHOR_DISTANCE else frozenset()
             known[shot] = Match(shot, bounds[shot - 1], bounds[shot], action, distance,
                                 list(_features(pair)), ref, sets)
-        elif memberships and distance > MAX_DISTANCE:
+        elif distance > MAX_DISTANCE:
             # Do not override a competing action label with contextual inference.
-            unmatched[shot] = pair
+            if portraits:
+                views[shot] = (key, pair)
+            if memberships:
+                unmatched[shot] = pair
+
+    units = _portraits(views, bounds, barriers, portraits, portrait_cuts or []) if portraits else []
+    for unit in units:
+        for shot in range(unit["first_shot"], unit["last_shot"] + 1):
+            unmatched.pop(shot, None)
 
     groups, run = [], []
     for shot in range(1, len(bounds)):
@@ -311,11 +414,11 @@ def classify(work: Path, bounds: list[int], examples: list[Example], barriers: s
     groups = _sequences(groups, known, barriers, sequences or [])
     for group in groups:
         add_library_names(group)
-    return groups
+    return sorted([*groups, *units], key=lambda item: item["start_frame"])
 
 
-def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[int]) -> list[dict]:
-    """Keep names, selling points and matching evidence private. Publish only ranges."""
+def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int]) -> list[dict]:
+    """Private material index. Retain every occurrence, including independent single shots."""
     try:
         bank = examples_path(source.brand_id, source.spu_id)
         if not bank.is_file() or not source.work_key:
@@ -326,7 +429,9 @@ def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[in
             return []
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
-        identity = dict(engine=ENGINE, grouping=3, naming=1, brand_id=source.brand_id, spu_id=source.spu_id,
+        digest = getattr(source, "content_sha256", None)
+        identity = dict(engine=ENGINE, grouping=4, naming=1, brand_id=source.brand_id, spu_id=source.spu_id,
+                        source_sha256=digest,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
                         examples=hashlib.sha256(raw).hexdigest())
@@ -335,16 +440,24 @@ def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[in
             try:
                 stored = json.loads(index.read_bytes())
                 if stored["identity"] == identity:
-                    return stored["groups"]
+                    return stored["units"]
             except (ValueError, KeyError, TypeError):
                 pass
         data = json.loads(raw)
         if (data["brand_id"], data["spu_id"]) != (source.brand_id, source.spu_id):
             return []
-        groups = classify(work, bounds, [Example.model_validate(e) for e in data["examples"]], barriers,
-                          [DemoSequence.model_validate(seq) for seq in data.get("sequences", [])])
-        publish(index, dict(identity=identity, groups=groups))
-        return groups
+        cuts = [PortraitCut.model_validate(row) for row in data.get("portrait_cuts", [])]
+        units = classify(work, bounds, [Example.model_validate(e) for e in data["examples"]], barriers,
+                         [DemoSequence.model_validate(seq) for seq in data.get("sequences", [])],
+                         [PortraitExample.model_validate(p) for p in data.get("portraits", [])],
+                         [cut for cut in cuts if cut.content_sha256 == digest])
+        publish(index, dict(identity=identity, units=units))
+        return units
     except (OSError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError, cv2.error):
         LOG.warning("动作索引不可用，保留单镜和推荐段", exc_info=True)
         return []
+
+
+def material_groups(source: ClipSource, revision: ClipRevision, barriers: set[int]) -> list[dict]:
+    """Only multi-shot ranges need a fold in the review UI."""
+    return [g for g in material_units(source, revision, barriers) if g["first_shot"] < g["last_shot"]]
