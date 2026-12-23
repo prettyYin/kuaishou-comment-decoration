@@ -1,6 +1,6 @@
 # 拆片实验台 · 数据与接口设计
 
-[返回设计总览](README.md)　｜　[查看标注样例](example.json)
+[返回设计总览](README.md)　｜　[查看标注样例](example.json)　｜　[原料库决策 Q1～Q119](library-decisions.md)
 
 下表均为新增设计。按照原站 [模型基类](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/models/base.py) 使用 SQLAlchemy 2 的 `Mapped` 和 `mapped_column`、跨库 `BigIntPK` 与 `BigIntType`、UTC 时间戳、显式外键名及 `MYSQL_TABLE_ARGS`。可归档业务对象采用 `SoftDeleteMixin`，计数器与不可变标注记录保留。用 Alembic 引入增量迁移，并在 [模型入口](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/models/__init__.py) 注册。实际开发前重新核对上游迁移链。先用 SQLite 空库和已有数据副本测试，再在 MySQL 验证。主键仅用于内部关联。
 
@@ -38,6 +38,14 @@
 | `clip_transcripts` | 以源片音频时间戳记录台词，区分人声和画面文案。成片、组和动作按时间交集读取，不为断句移动视觉切点。 |
 | `clip_dataset_members` | 记录数据集、冻结答案 ID、同源分组、训练或验收用途。禁止同源素材跨越同一次训练与验收。 |
 | `clip_output_usages` | 成功合成、校验并正式导出后登记。主键为 output_id（remix 任务 ID）与 start_frame（目标原片位置），按 asset_id 统计。开发对照、预览、失败和重复下载不增加引用。 |
+
+### 下阶段需要表达的数据关系
+
+以下为[原料库交接](library-handoff.md#建议开发顺序与验收)要求，尚未确定新增表或接口。先核对现有模型和迁移，再设计增量改动。
+
+- **素材与文件版本**　Q52～Q66、Q73～Q74 要求同一来源区间可有原版、去字留声版或去字无音轨版。原料 ID、动作编号、文件版本分开管理。精确记录来源修订、帧区间、音轨策略、质检结果、当前可用版本和历史引用。组合按所需区间引用，完整推荐始终读原版。
+- **人物与原拍**　Q96～Q101 的人物编号独立于素材编号、成片 ID 和妆造创作者原片键。初见未署名不建人物编号，后续确认再关联历史出镜。保留段落级身份与子镜实际模特的区别。
+- **替换计划与批次**　Q103、Q113～Q119 需要同时表示原片位置、输出时钟、已锁定范围、候选媒体版本、实际取用区间和逐条结果。沿用正式引用的幂等语义，父段替换与其内部位置互斥，失败或零变化不得占用成功数量。
 
 ## 2　Q52、Q64 的同名编号
 

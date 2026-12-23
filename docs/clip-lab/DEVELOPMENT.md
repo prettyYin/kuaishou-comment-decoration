@@ -1,6 +1,8 @@
 # 拆片实验台 V0.1 本机试片指南
 
-[成片库](http://127.0.0.1:15173/clip-lab/sources)　｜　[原料库](http://127.0.0.1:15173/clip-lab/library)　｜　[产品决策](README.md)　｜　[接口约定](v01-contract.md)　｜　[验收口径](acceptance.md)
+[成片库](http://127.0.0.1:15173/clip-lab/sources)　｜　[原料库](http://127.0.0.1:15173/clip-lab/library)　｜　[原料库决策 Q1～Q119](library-decisions.md)　｜　[早期设计](README.md)　｜　[接口约定](v01-contract.md)　｜　[验收口径](acceptance.md)
+
+新会话先核对[当前交付状态和开发顺序](library-handoff.md#当前交付状态)。本页记录本机现有功能和历次实验。下方云端擦除、历史试片、手工一镜到底标注仅说明已有行为。新批量流程采用本地 ProPainter，不按旧实验步骤上传或提交付费任务。
 
 ## 开始试片
 
