@@ -351,7 +351,8 @@ def test_portraits_match_whole_sequences_and_keep_reused_singles_separate(tmp_pa
     rev = SimpleNamespace(version=4, cuts=bounds[1:-1])
     units = actions.material_units(source, rev, set())
     assert [(u["first_shot"], u["last_shot"]) for u in units] == [(1, 1), (2, 2), (3, 3), (4, 5)]
-    assert units[0]["category"] == ["人物形象展示", "妆前妆后"]
+    assert units[0]["category"] == ["爆款美好妆造", "妆前妆后"]
+    assert {"爆款美好妆造", "人物形象展示"} <= set(units[0]["search_terms"])
     assert units[1]["family_key"] == units[2]["family_key"] == "street"
     assert units[1]["start_frame"] != units[2]["start_frame"]
     group, = actions.material_groups(source, rev, set())

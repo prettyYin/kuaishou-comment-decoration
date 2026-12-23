@@ -167,6 +167,37 @@ class ClipActionSequence(ClipShotRange):
     parts: list[ClipShotRange]
 
 
+class ClipPortraitUnit(ClipShotRange):
+    brand_id: int
+    spu_id: int
+    source_id: int
+    version: int
+    name: str
+    duration_ms: int
+    subtype: Literal["状态展示", "妆前妆后"]
+    family_key: str
+    origin_key: str | None = None
+    origin_candidates: list[str] = Field(default_factory=list)
+
+
+class ClipPortraitOption(BaseModel):
+    preferred: ClipPortraitUnit
+    other_edits: list[ClipPortraitUnit] = Field(default_factory=list)
+
+
+class ClipPortraitWithheld(BaseModel):
+    unit: ClipPortraitUnit
+    reason: Literal["similar", "already_used"]
+
+
+class ClipPortraitChoices(BaseModel):
+    target: ClipPortraitUnit
+    alternatives: list[ClipPortraitOption] = Field(default_factory=list)
+    visual_candidates: list[ClipPortraitOption] = Field(default_factory=list)
+    same_origin: list[ClipPortraitUnit] = Field(default_factory=list)
+    withheld: list[ClipPortraitWithheld] = Field(default_factory=list)
+
+
 class ClipOriginal(ClipShotRange):
     kind: Literal["one_take", "kol"]
 

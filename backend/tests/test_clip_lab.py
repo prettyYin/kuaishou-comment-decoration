@@ -224,7 +224,8 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     assert client.get(url, headers=op).json()["total"] == 0
     assert client.get(url, headers=op, params=product).status_code == 403
     for tail in ("", "/cover", "/preview", "/frames/0", "/recommendations", "/thumbnails", "/thumbnails/0",
-                 "/script", "/script/tracks/vocals", "/originals", "/originals/1/0/10"):
+                 "/script", "/script/tracks/vocals", "/originals", "/originals/1/0/10",
+                 "/portrait-replacements/1/1"):
         assert client.get(f"{url}/{sid}{tail}", headers=op).status_code == 404
     for tail in ("", "/download"):
         assert client.get(f"{BASE}/exports/{job_id}{tail}", headers=op).status_code == 404
@@ -239,6 +240,7 @@ def test_brand_permissions_and_soft_delete(client, super_admin_headers, product,
     db_session.commit()
     assert client.get(f"{BASE}/exports/{job_id}/download", headers=op).status_code == 403
     assert client.get(f"{url}/{sid}/originals/1/0/10", headers=op).status_code == 403
+    assert client.get(f"{url}/{sid}/portrait-replacements/1/1", headers=op).status_code == 403
     assert client.patch(f"{url}/{sid}/one-take", headers=op, json={
         "version": 1, "start_frame": 0, "end_frame": 10, "enabled": True,
     }).status_code == 403
@@ -343,7 +345,7 @@ def test_action_names_are_private_even_when_speech_is_disabled(
     assert clip_worker.process_one()
     span = dict(start_frame=12, end_frame=30, first_shot=3, last_shot=4)
     monkeypatch.setattr(clip_lab, "material_groups", lambda *args: [
-        dict(**span, name="车内_侧脸远望_闭眼睁眼", category=["人物形象展示", "状态展示"],
+        dict(**span, name="车内_侧脸远望_闭眼睁眼", category=["爆款美好妆造", "状态展示"],
              family_key="car", origin_key="original-A", children=[{"distance": 0}])
     ])
     result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
@@ -360,6 +362,48 @@ def test_action_names_are_private_even_when_speech_is_disabled(
     ])
     result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
     assert result["actions"] == [dict(**full, parts=parts)]
+
+
+def test_private_portrait_search_keeps_groups_and_uses_effective_frames(
+    client, super_admin_headers, product, fake_engine, monkeypatch, db_session,
+):
+    from app.services import clip_portraits
+
+    h = super_admin_headers
+    sid, donor = [upload(client, h, product, data=data)["source_id"] for data in (b"target", b"donor")]
+    assert clip_worker.process_one() and clip_worker.process_one()
+    base = f"{BASE}/sources/{sid}"
+    path = base + "/portrait-replacements/1/"
+
+    def row(first, last, start, end, key):
+        return dict(first_shot=first, last_shot=last, start_frame=start, end_frame=end,
+                    name="室内_微笑", family_key=key, origin_key=key, category=["爆款美好妆造", "状态展示"])
+
+    def units(source, revision, barriers):
+        if source.id == sid:
+            return [row(1, 2, 0, 12, "A"), row(3, 3, 12, 22, "B"), row(4, 4, 22, 30, "C")]
+        return [row(1, 1, 0, 8, "B"), row(2, 2, 8, 12, "D"), dict(category=["使用演示", "眼下遮瑕"])]
+
+    monkeypatch.setattr(clip_portraits, "material_units", units)
+    assert client.patch(base + "/one-take", headers=h, json={
+        "version": 1, "start_frame": 22, "end_frame": 30, "enabled": True,
+    }).is_success
+    assert client.get(path + "4", headers=h).status_code == 404
+    assert client.get(base + "/portrait-replacements/2/1", headers=h).status_code == 409
+    result = client.get(path + "2", headers=h).json()
+    assert client.get(path + "1", headers=h).json() == result
+    assert result["target"]["duration_ms"] == 400 and result["target"]["last_shot"] == 2
+    item, = result["alternatives"]
+    assert item["preferred"]["source_id"] == donor and item["preferred"]["duration_ms"] == 133
+    assert [i["reason"] for i in result["withheld"]] == ["already_used", "already_used"]
+    isolated = client.get(path + "2?keep_others=false", headers=h).json()
+    assert [i["preferred"]["origin_key"] for i in isolated["alternatives"]] == ["B", "D"]
+    assert isolated["alternatives"][0]["other_edits"][0]["source_id"] == donor
+    db_session.get(ClipSource, donor).deleted_at = utcnow_naive()
+    db_session.commit()
+    assert not client.get(path + "1", headers=h).json()["alternatives"]
+    monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
+    assert client.get(path + "1", headers=h).status_code == 403
 
 
 def test_thumbnail_backfill_uses_saved_cuts_without_reanalysis(client, super_admin_headers, product,

@@ -25,12 +25,12 @@ from app.models import (
 )
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
-    ClipOneTakeIn, ClipOriginalItem, ClipReplacementIn,
+    ClipOneTakeIn, ClipOriginalItem, ClipPortraitChoices, ClipReplacementIn,
     ClipActionSequence, ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
     ClipCleanOut, ClipCleanTrial, ClipCloudIn, ClipCloudJob, ClipLineEdit, ClipScriptOut, ClipStatus,
     ClipUploaded, ClipUploadIn, ClipUploadOut, VolcKeyIn, VolcKeyStatus,
 )
-from app.services import clip_originals as originals, clip_volcengine as volc
+from app.services import clip_originals as originals, clip_portraits, clip_volcengine as volc
 from app.services.clip_groups import MIN_SECONDS, reused
 from app.services.clip_actions import material_groups
 from app.services.clip_thumbnails import MANIFEST, sheet_name
@@ -500,6 +500,38 @@ def label_one_take(source_id: int, payload: ClipOneTakeIn, user: Editor, db: DB)
     originals.enqueue(db, source, revision)
     db.commit()
     return recommendations(source_id, db, user)
+
+
+@router.get("/sources/{source_id}/portrait-replacements/{version}/{shot}")
+def portrait_replacements(source_id: int, version: int, shot: int, user: Editor, db: DB,
+                          keep_others: bool = True) -> ClipPortraitChoices:
+    """Developer preview only. Reading candidates never exports or counts a placement."""
+    if not settings.CLIP_LAB_DEV:
+        raise HTTPException(403, "当前未启用开发标注")
+    source, _, revision = _one(db, user, source_id, ready=True)[:3]
+    if source.deleted_at is not None:
+        raise HTTPException(404, "成片不存在或无权访问")
+    if source.version != version:
+        raise HTTPException(409, "成片切点已更新，请重新选择镜头")
+    try:
+        current = clip_portraits.portraits(db, source, revision)
+    except (OSError, ValueError, KeyError, IndexError) as exc:
+        raise HTTPException(409, "成片原料索引不可用") from exc
+    target = next((u for u in current if u.first_shot <= shot <= u.last_shot), None)
+    if target is None:
+        raise HTTPException(404, "该镜头没有对应的爆款美好妆造单元")
+    used = [u for u in current if u is not target] if keep_others else []
+    pool = current.copy()
+    rows = _sources(db, user, source.brand_id).where(
+        ClipSource.spu_id == source.spu_id, ClipSource.id != source_id, ClipSource.deleted_at.is_(None),
+        ClipJob.status == "ready",
+    )
+    for other, _, rev, *_ in db.execute(rows):
+        try:
+            pool.extend(clip_portraits.portraits(db, other, rev))
+        except (OSError, ValueError, KeyError, IndexError):
+            continue
+    return clip_portraits.choices(target, pool, used=used)
 
 
 @router.get("/sources/{source_id}/originals")

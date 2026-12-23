@@ -21,6 +21,7 @@ from app.services.clip_thumbnails import MANIFEST, sheet_name
 
 LOG = logging.getLogger(__name__)
 ENGINE = "action-v1"
+PORTRAIT_CATEGORY = "爆款美好妆造"
 MAX_DISTANCE = 128  # At most one quarter of the two 256-bit hashes may differ.
 FRAME_DISTANCE = 40  # At least one view must still closely match the example.
 ANCHOR_DISTANCE = 92
@@ -365,14 +366,16 @@ def _portraits(views: dict, bounds: list[int], barriers: set[int],
                     for n, action in enumerate(portrait.actions, first)]
         title = "_".join([portrait.scene, *portrait.actions])
         unit = dict(first_shot=first, last_shot=last, start_frame=effective[first - 1], end_frame=effective[last],
-                    category=["人物形象展示", portrait.subtype], family_key=portrait.family_key, name=title,
+                    category=[PORTRAIT_CATEGORY, portrait.subtype], family_key=portrait.family_key, name=title,
                     children=children if last > first else [])
         if first == last:
             unit["distance"] = matched[first][2]
         if first in adjusted:
             unit["review_range"] = [bounds[first - 1], bounds[first]]
         add_library_names(unit)
-        unit["search_terms"] = list(dict.fromkeys(["人物形象展示", *unit["search_terms"], *portrait.keywords]))
+        unit["search_terms"] = list(dict.fromkeys([
+            PORTRAIT_CATEGORY, "人物形象展示", *unit["search_terms"], *portrait.keywords,
+        ]))
         units.append(unit)
     return units
 
@@ -455,7 +458,7 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
         digest = getattr(source, "content_sha256", None)
-        identity = dict(engine=ENGINE, grouping=4, naming=1, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=4, naming=2, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_sha256=digest,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,

@@ -28,7 +28,7 @@
 | 对象 | 设计 |
 |---|---|
 | `clip_assets` | 独立原料。保存 spu_id、source_id、revision_id、素材种类、区间、稳定来源键、完整动作名、显示短名、已分配名称 ID、干净文件键、可选同源关联。完整组与子动作可以共享媒体文件。以来源键保证同一入库操作重试不重复生成。 |
-| 人物展示的同源关系 | `source_id` 指上传的成片，`origin_key` 指该商品内已确认的创作者原片，`family_key` 指画面样式。同一原片可跨场景、跨成片多次取用，按 `(spu_id, origin_key)` 建非唯一索引。候选关系 `origin_candidates` 单独保存。三者都不能代替原料的稳定来源键。 |
+| 爆款美好妆造 | `source_id` 指上传的成片，`origin_key` 指该商品内已确认的创作者原片，`family_key` 指画面样式。同一原片可跨场景、跨成片多次取用，按 `(spu_id, origin_key)` 建非唯一索引。候选关系 `origin_candidates` 单独保存。同源和同类相对于替换目标计算。原料仍需独立的稳定来源键。 |
 | `clip_asset_actions` | 原料与动作多对多，保存顺序和命中区间。通过动作查询实现虚拟文件夹，同一素材在同一文件夹只列一次。 |
 | `clip_name_counters` 和 `clip_name_allocations` | 按完整动作名计数。编号分配历史与原料主键分开，详见下文。 |
 | `clip_transcripts` | 以源片音频时间戳记录台词，区分人声和画面文案。成片、组和动作按时间交集读取，不为断句移动视觉切点。 |
@@ -79,6 +79,7 @@
 | `GET /sources/{id}/timeline`、`POST /sources/{id}/drafts` | 读取指定运行或确认结果，从只读结果创建标注草稿。 |
 | `PATCH /drafts/{id}`、`POST /drafts/{id}/confirm` | 带操作 ID 和期望修订号增量保存，冲突返回 409。整批操作共享批次操作 ID，支持整批撤销。确认指定范围 cuts、actions 或 groups，分别更新确认指针。 |
 | `GET /actions`、`POST /actions` | 查询有效动作，开发者维护标准词。 |
+| `GET /sources/{source_id}/portrait-replacements/{version}/{shot}` | 已实现[爆款美好妆造候选核对](library-handoff.md#替换核对与后续重复度滑块)。仅开放给启用开发模式且有读取和标注权限的账号。默认避开本片已用画面，`keep_others=false` 只比较目标单元。切点版本过期返回 409。 |
 | `GET /assets`、`POST /assets/{id}/exports` | 后续按动作、组合查询，导出时复用编号和原有分配。 |
 
 ## 5　权限、任务与恢复
