@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  ChevronLeft, ChevronRight, Clapperboard, Film, Play, RefreshCw, Scissors, Search,
+  ChevronLeft, ChevronRight, Clapperboard, Film, Library, Play, RefreshCw, Scissors, Search,
   Settings2, SlidersHorizontal, Upload, X,
 } from "lucide-react";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
@@ -128,6 +128,7 @@ export function ClipSourcesPage() {
         <p className="mt-1.5 text-sm theme-text-muted">导入成片后自动检测镜头{developer ? "，完成后可逐帧校对和试导出。" : "，完成后可预览视频。"}</p>
       </div>
       <div className="flex items-center flex-wrap gap-2">
+        <Link to="/clip-lab/library" className={action}><Library size={16} />原料库</Link>
         {canConfigure && <button type="button" className={action} onClick={() => setSettings(true)}>
           <Settings2 size={16} />去字幕配置</button>}
         {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-5 h-10 disabled:opacity-50"

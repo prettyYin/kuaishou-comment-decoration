@@ -23,11 +23,14 @@
 
 确认时核对答案与源片归属，冻结当前草稿的快照，只更新所选项目的指针。后续编辑从该快照派生草稿。若某处修改影响已确认的其他项目，记录复查区间，保留原答案。评估时固定当次读取的分项答案 ID。归档时禁止沿外键级联删除有引用的源片。软删除与同文件重传冲突时，仅在有权限并完成恢复后重新启用原记录。
 
-首期只创建导入、索引、任务与标注所需的表。后续随功能验收逐步增加以下数据。
+第七阶段在最初的 5 张剪辑表基础上增加 8 张[原料库表](../../backend/app/models/clip_library.py)，详见[迁移 b942a1d3e781](../../backend/alembic/versions/b942a1d3e781_clip_library.py)。下表中的文稿独立表、数据集及裂变引用表留待后续阶段。现有口播仍从成片文稿读取。
 
 | 对象 | 设计 |
 |---|---|
-| `clip_assets` | 独立原料。保存 spu_id、source_id、revision_id、素材种类、区间、稳定来源键、完整动作名、显示短名、已分配名称 ID、干净文件键、可选同源关联。完整组与子动作可以共享媒体文件。以来源键保证同一入库操作重试不重复生成。 |
+| `clip_library_imports` | 每个修订一条入库记录，汇总历史与新发布的有效文件。输入指纹、租约及领取次数用于重复扫描、恢复和拒绝过期提交。 |
+| `clip_library_media` | 按存储键复用已经校验的文件，记录来源、可选成品任务、原片帧区间及文件状态。 |
+| `clip_assets` | 来源键包含商品、成片、修订、类型、原片标记及有效区间。整段原片跨修订复用，以原帧区间为准。保存完整名称、短名、名称键及有序切片，每个切片指向一个媒体 ID 和原片半开区间。旧条目退出列表后仍可按 ID 在授权范围内回放。 |
+| `clip_asset_members`、`clip_asset_search_terms` | 直接成员按位置引用，整组经卖点组连接单镜。检索词向上聚合，卖点只标在对应子组及外层整组。 |
 | 爆款美好妆造 | `source_id` 指上传的成片，`origin_key` 指该商品内已确认的创作者原片，`family_key` 指画面样式。同一原片可跨场景、跨成片多次取用，按 `(spu_id, origin_key)` 建非唯一索引。候选关系 `origin_candidates` 单独保存。同源和同类相对于替换目标计算。原料仍需独立的稳定来源键。 |
 | `clip_asset_actions` | 原料与动作多对多，保存顺序和命中区间。通过动作查询实现虚拟文件夹，同一素材在同一文件夹只列一次。 |
 | `clip_name_counters` 和 `clip_name_allocations` | 按完整动作名计数。编号分配历史与原料主键分开，详见下文。 |
@@ -63,7 +66,7 @@
 - 浏览器代理视频用于连续播放。暂停或单步时按原片索引取帧，从前一可定位位置解码到目标，同时核实帧号。旧请求返回时不能覆盖新选中帧。精确切割解码到目标边界再编码，保留方向与实际时序，用相同时间边界处理音频并复查成品首尾。
 - 原站 API 客户端使用 Bearer。预览可通过认证接口签发短时、单资源、只读的同源媒体会话，使用受限 Cookie 和 HTTP Range 读取，逐次检查会话与访问范围。禁止在地址或日志里放长期 JWT、真实磁盘路径。播放凭证失效时刷新并恢复原位置，帧图用带鉴权的二进制请求。
 
-## 4　拟议接口
+## 4　接口与规划
 
 统一前缀 `/api/v1/clip-lab`。复用 [品牌商品树](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/api/v1/brands.py) 的 `GET /api/v1/brands/tree`。列表按原项目习惯返回 `items` 和 `total`。
 
@@ -80,7 +83,11 @@
 | `PATCH /drafts/{id}`、`POST /drafts/{id}/confirm` | 带操作 ID 和期望修订号增量保存，冲突返回 409。整批操作共享批次操作 ID，支持整批撤销。确认指定范围 cuts、actions 或 groups，分别更新确认指针。 |
 | `GET /actions`、`POST /actions` | 查询有效动作，开发者维护标准词。 |
 | `GET /sources/{source_id}/portrait-replacements/{version}/{shot}` | 已实现[爆款美好妆造候选核对](library-handoff.md#替换核对与后续重复度滑块)。仅开放给启用开发模式且有读取和标注权限的账号。默认避开本片已用画面，`keep_others=false` 只比较目标单元。切点版本过期返回 409。 |
-| `GET /assets`、`POST /assets/{id}/exports` | 后续按动作、组合查询，导出时复用编号和原有分配。 |
+| `GET /assets` | 已实现。按 brand_id、spu_id、source_id、category、subtype、search 筛选。page 从 1 开始，page_size 默认 12。组合命中时折叠成员，按动作查找时可直接命中推荐段里的演示。 |
+| `GET /assets/{id}` | 返回当前条目、有序直接子项、上级、口播区间边界。传 search 可获得匹配的直接子项 ID。 |
+| `GET /assets/{id}/related` | 爆款美好妆造的已入库同源剪法及已确认不同源的同类候选。每组首项为首选。keep_others 默认开启，保留位置包含尚无去字幕成品的单元。推测依据及内部来源键仅供开发核对。 |
+| `GET /assets/{id}/cover`、`GET /assets/{id}/preview`、`POST /assets/{id}/exports` | 每次核对品牌、在用商品和权限，返回私有 JPEG 或 MP4。导出另需 clip_lab:export，文件名复用入库时分配的编号。 |
+| `GET /assets/imports`、`POST /assets/imports/retry` | 每页 50 条任务，支持品牌和商品筛选。持有 clip_lab:import 的读者可提交 `{"ids":[1,2]}` 重试失败或部分成功的本机任务，返回 queued 数量。 |
 
 ## 5　权限、任务与恢复
 

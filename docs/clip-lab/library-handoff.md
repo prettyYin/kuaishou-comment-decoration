@@ -2,6 +2,20 @@
 
 **新会话接手第 7 阶段的原料库与批量入库。** 第一项交付是让剪辑人员在遮瑕液原料库搜索「单手抹开」，看到一段完整演示，展开看子镜，按原速预览并分别导出。用户无需手动命名、纠错或挑选修复版本。
 
+## 第七阶段已交付与待联调
+
+[原料库](http://127.0.0.1:15173/clip-lab/library) 已接入本机服务。操作见[本机指南](DEVELOPMENT.md#第七阶段原料库)，接口见[数据与接口](data-and-api.md#4接口与规划)。下文保留初始任务、判例和验收标准，继续开发时先核对本机实际进度。
+
+| 核对项 | 本次结果 |
+|---|---|
+| 数据库 | 在空库和本机副本验证升级、回退、再升级。本机库备份后由 `41d5be98c7a3` 升至 `b942a1d3e781`，外键检查通过，8 条开发者分组标注及原样本文件保留。MySQL 仅验证 47 张表的离线建表语句。 |
+| 实际入库 | 《12.4.7》《12.16.1》《12.18.7》分别收录 58、72、63 条。9 个已有原片段对应 6 个推荐段、3 个一镜到底。展开另有 20 个演示组、4 个卖点组、160 个单镜，共 193 个可独立引用的条目。重启后数量和编号不变。第 62 镜只复用一次原片段，历史试片未入库。 |
+| 检索与导出 | Edge 实测品牌空状态、商品过滤、入库记录、组合和子镜导航。《12.4.7》「点涂鼻翼」命中 50～61、50～56 和 51，下载的第 51 镜为 16 帧，音画均为 0.533333 秒。「防水」只命中 50～61 及 57～61。两个词合查为 0。同名实片 17～18、23～25 分别为 5 秒、4.933333 秒，尾号 00000001 和 00000002，重启后可重复预览下载。 |
+| 爆款美好妆造 | 开发索引 16 个单元、8 组画面，四条确认原片各出现 5、2、2、1 次，另 6 个来源待核对。两种模式共检索 32 次，每种有 10 个位置可选。05 与 27 的互选、避重和三个优先候选均符合下方对照。正式页面当前只有 6 个具备媒体的单元，来源待核实的画面不参与自动候选。 |
+| 普通镜头 | [隔离测试](../../backend/tests/test_clip_library.py) 使用本机生成的带音轨样片及模拟成功任务。第 3～4 镜组合及两子镜逐帧核对为 207、15、192 帧，另测单镜先到、整片补齐、漏文件恢复、残片剔除、跨文件切点、越权、过期租约及并发编号。 |
+
+**待真实成品联调**　普通镜头尚无符合条件的已发布去字幕成品。《12.4.7》3～4 与 17～18 的实片同名对照、08～09 跨文件导出、其余 10 个妆造单元需等对应成品到位。后续检查自动入库即可。不要在原料库中发起去字幕任务或用模拟结果补位。
+
 ## 新会话必读顺序
 
 1. **本文件 `library-handoff.md`**　先核对交付范围、已实现的检索规则、普通镜头与整段原片的入库差异，以及下方的本机核对清单。
@@ -68,7 +82,7 @@
 
 ## 新会话的开发顺序
 
-下列业务规则沿用已确认的产品决策。表名、文件拆分和任务接入方式是建议，尚未实现。
+下列业务规则沿用已确认的产品决策。已落地的表结构、文件拆分和任务入口见[原料库模型](../../backend/app/models/clip_library.py)及[批量入库服务](../../backend/app/services/clip_library_jobs.py)。
 
 ### 1. 先让同一份输入可重复入库
 
@@ -88,7 +102,7 @@
 
 #### 原料库命名与替换检索
 
-[命名逻辑](../../backend/app/services/clip_action_names.py) 已写入本地动作索引，覆盖完整演示、子组、组内单镜及已识别的「爆款美好妆造」。原料库页面及数据库检索由第 7 阶段接入。入库时从服务端的 `material_units` 读取，旧索引在读取时按规则版本重建。
+[命名逻辑](../../backend/app/services/clip_action_names.py) 已写入本地动作索引，覆盖完整演示、子组、组内单镜及已识别的「爆款美好妆造」。已接入[原料库页面](../../frontend/src/pages/ClipLibraryPage.tsx)及[数据库检索](../../backend/app/api/v1/clip_library.py)。入库时从服务端的 `material_units` 读取，旧索引在读取时按规则版本重建。
 
 - `display_name` 用于原料卡片。优先保留关键部位、施用方法和工具，最多取四个词段。连续点涂三个以上不同部位可合为「多部位点涂」。只有「粉扑拍开」「展示美好」等通用动作时，按已确认的类别补充眼下、面部或全脸。缺乏依据时沿用动作词。
 - `name` 保留完整动作名，用于导出和同名编号。精确动作顺序、重复次数与帧范围从 `children` 读取。短名相同仍可对应不同素材，禁止以短名去重、发号或判定可替换。
@@ -143,28 +157,28 @@
 | [12.16.1](http://127.0.0.1:15173/clip-lab/review/3) | v1 / 8 | 77 / 10 | [04～05](http://127.0.0.1:15173/clip-lab/review/3?frame=245) 是「爆款美好妆造」中的完整车内镜头组。推荐段 15～30、31～76。保留 31 镜引导语及 74～76 镜无口播结尾。一镜到底 77，区间 `[5665,6276)`。 |
 | [12.18.7](http://127.0.0.1:15173/clip-lab/review/4?frame=4530) | v6 / 38 | 62 / 9 | 推荐段 11～28 内的 [17～21](http://127.0.0.1:15173/clip-lab/review/4?frame=1660) 是同一动作组，保留 5 镜，组名为「抹黑眼圈_单手抹开_展示美好」。第二段 29～61 内有 29～32、49～60，后者可展开为 49～55 遮盖、56～60 防水。一镜到底 62，区间 `[4443,4901)`。 |
 
-**交付时逐项给出证据**
+**第七阶段核对清单**　各项验证范围见行首及本页首段记录。隔离样片和开发索引不计入真实成品数量。
 
-- [ ] 9 个整段原片按有效区间各入库一次。v5、v6 复用的《12.18.7》第 62 镜文件不重复复制。离线候选不会改变正式素材或触发上传。
-- [ ] 空库和无云端凭证均能打开页面。模拟任务只能进入隔离测试库。真实素材联调另行注明。
-- [ ] 首例完整组导出 207 帧，子镜分别为 15 和 192 帧。核对首尾画面、原声同步、中文文件名和重开后播放。
-- [ ] 《12.4.7》搜索「点涂鼻翼」能定位第 51 镜、50～56 和 50～61。同一整组只展示一次。搜索「防水」命中 57～61 及整组，不将 50～56 或孤立的粉扑镜头列作防水演示。
-- [ ] 同源检索能找回原片 01～04 各自的 5、2、2、1 次使用。《12.4.7》09、26 只作候选。以上使用次数不增加裂变引用计数。
-- [ ] 《12.18.7》05、27 单独比较时能在 `alternatives` 的首选或其他剪法中互相找到。开启片内避重后，另一镜列入 `withheld`，原因是 `already_used`。两种模式下都不能将对方列入 `same_origin`。
-- [ ] 三条成片的 16 个单元各检索两次。当前两种模式各有 10 个位置可选已确认不同源的素材。默认模式下，《12.18.7》05 首选《12.4.7》01，另有 4 个同源剪法。27 首选《12.16.1》18，暂无同源剪法。《12.4.7》05 首选《12.18.7》27。
-- [ ] 同名两组可独立检索、预览和下载。并发入库无重号，跨商品重名互不影响。重复导出不增加引用。
-- [ ] 同一来源先入单镜再入整片，没有重复子镜。旧版切点、漏文件、任务中断、权限不足各有测试。无权限用户无法读到原料和下载文件。
-- [ ] 回归现有成片库、折叠组、口播稿和 ProPainter 试片。交付本机链接、迁移记录、测试结果、实际入库数量及未完成项。
+- [x] 实片 · 9 个整段原片按有效区间各入库一次。v5、v6 复用的《12.18.7》第 62 镜文件不重复复制。离线候选不会改变正式素材或触发上传。
+- [x] 隔离测试与实片空状态 · 空库和无云端凭证均能打开页面。模拟任务只能进入隔离测试库。真实素材联调另行注明。
+- [x] 隔离样片 · 首例完整组导出 207 帧，子镜分别为 15 和 192 帧。核对首尾画面、原声同步、中文文件名和重开后播放。
+- [x] 实片 · 《12.4.7》搜索「点涂鼻翼」能定位第 51 镜、50～56 和 50～61。同一整组只展示一次。搜索「防水」命中 57～61 及整组，不将 50～56 或孤立的粉扑镜头列作防水演示。
+- [x] 开发索引 · 同源检索能找回原片 01～04 各自的 5、2、2、1 次使用。《12.4.7》09、26 只作候选。以上使用次数不增加裂变引用计数。
+- [x] 开发索引 · 《12.18.7》05、27 单独比较时能在 `alternatives` 的首选或其他剪法中互相找到。开启片内避重后，另一镜列入 `withheld`，原因是 `already_used`。两种模式下都不能将对方列入 `same_origin`。
+- [x] 开发索引 · 三条成片的 16 个单元各检索两次。当前两种模式各有 10 个位置可选已确认不同源的素材。默认模式下，《12.18.7》05 首选《12.4.7》01，另有 4 个同源剪法。27 首选《12.16.1》18，暂无同源剪法。《12.4.7》05 首选《12.18.7》27。
+- [x] 实片与隔离测试 · 同名两组可独立检索、预览和下载。并发入库无重号，跨商品重名互不影响。重复导出不增加引用。
+- [x] 隔离测试 · 同一来源先入单镜再入整片，没有重复子镜。旧版切点、漏文件、任务中断、权限不足各有测试。无权限用户无法读到原料和下载文件。
+- [x] 回归与本机验收 · 回归现有成片库、折叠组、口播稿和 ProPainter 试片。交付本机链接、迁移记录、测试结果、实际入库数量及未完成项。
 
 ## 工程入口与协作
 
 - Windows 工作区 `E:\Codex Project\hongmai-studio`，分支 `feature/clip-lab`。[成片库](http://127.0.0.1:15173/clip-lab/sources) · [服务状态](http://127.0.0.1:15173/__clip_lab)。服务未启动时运行 [start_clip_lab.bat](../../start_clip_lab.bat)。已有进程运行时优先复用，避免中断另一个会话的任务。
 - 本机 SQLite 在 `backend/data/clip-lab/app.db`，默认媒体根目录为 `E:\HongMaiData`，可用 `CLIP_MEDIA_ROOT` 覆盖。使用 [pytest 隔离数据库](../../backend/tests/conftest.py) 和临时媒体目录做写入测试，迁移先在空库及副本验证。不要将真实数据、媒体、密钥、接入点文件或登录资料加入提交。
-- 服务端使用 FastAPI、SQLAlchemy 2 和 Alembic。现有 5 张 `clip_*` 表，尚无 `clip_assets`。当前迁移头 [41d5be98c7a3](../../backend/alembic/versions/41d5be98c7a3_clip_group_labels.py)，新增迁移前复核。注册到 [模型入口](../../backend/app/models/__init__.py) 和 [路由入口](../../backend/app/api/v1/module_routers.py)。新增表须同步 [MySQL 离线建表测试](../../backend/tests/test_challenger_security_db.py) 中的实际表数及断言。
+- 服务端使用 FastAPI、SQLAlchemy 2 和 Alembic。第七阶段共有 13 张 `clip_*` 表。迁移头 [b942a1d3e781](../../backend/alembic/versions/b942a1d3e781_clip_library.py)，新增迁移前复核。注册到 [模型入口](../../backend/app/models/__init__.py) 和 [路由入口](../../backend/app/api/v1/module_routers.py)。新增表须同步 [MySQL 离线建表测试](../../backend/tests/test_challenger_security_db.py) 中的实际表数及断言。
 - 前端使用 React、TypeScript 与 Vite。入口见 [App.tsx](../../frontend/src/App.tsx)、[Layout.tsx](../../frontend/src/components/Layout.tsx)、[成片库](../../frontend/src/pages/ClipSourcesPage.tsx) 和 [API 客户端](../../frontend/src/lib/clipLab.ts)。若新增直达路径，检查 [登录后跳转](../../frontend/src/pages/LoginPage.tsx)。
 - 两个会话共用工作区时先检查 `git status -sb`。对 [后台任务](../../backend/app/clip_worker.py) 等共享文件做局部修改，逐项检查暂存差异，只提交本会话的修改。沿用 Q81 本地阶段提交约定，不推送远端。
 
-在仓库根目录运行以下 PowerShell 命令回归。本次覆盖 92 项后端和 7 项前端测试，包含「爆款美好妆造」的替换检索。自动化测试中的火山接口使用模拟响应。新增原料库测试需一并执行。构建输出放在独立目录，避免覆盖正在运行的站点。
+在仓库根目录运行以下 PowerShell 命令回归。本次通过 100 项后端和 7 项前端测试，包含「爆款美好妆造」的替换检索与原料库。自动化测试中的火山接口使用模拟响应。构建输出放在独立目录，避免覆盖正在运行的站点。
 
 ```powershell
 git status -sb
@@ -172,7 +186,7 @@ $env:Path = "E:\Environment\Nodejs;E:\Environment\ffmpeg\bin;" + $env:Path
 node --experimental-strip-types --test frontend/tests/shotScript.test.mjs frontend/tests/shotGroups.test.mjs
 Push-Location backend
 try {
-    .\.venv\Scripts\python.exe -m pytest -q tests/test_clip_clean.py tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_portraits.py tests/test_clip_one_take_eval.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
+    .\.venv\Scripts\python.exe -m pytest -q tests/test_clip_clean.py tests/test_clip_script.py tests/test_clip_actions.py tests/test_clip_portraits.py tests/test_clip_one_take_eval.py tests/test_clip_groups.py tests/test_clip_lab.py tests/test_clip_engine.py tests/test_clip_library.py tests/test_challenger_security_db.py::test_mysql8_ddl_offline_compilation_all_tables
 } finally {
     Pop-Location
 }
