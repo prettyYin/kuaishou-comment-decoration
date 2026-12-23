@@ -331,7 +331,8 @@ def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
             assert body["mode"] == "Subtitle"
             return {"task_id": "task"}
         assert url == volc.MEDIA + "/tasks/task" and body is None
-        return {"status": "completed", "result": {"video_url": "https://result.volcvod.com/fixture"}}
+        return {"status": "completed", "created_at": 100, "finished_at": 111,
+                "result": {"video_url": "https://result.volcvod.com/fixture", "duration": len(expected)/30}}
 
     def transfer(url, path, *, upload_headers=None):
         if upload_headers is not None:
@@ -347,6 +348,9 @@ def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
     result = volc.process(model, rev, {"token": "token", "shot": shot}, lambda _: None, checkpoints.append)
     target = tmp_path / result["root"]
     assert result["shot"] == shot and len(files) == 1
+    assert result["timing"]["cloud_s"] == 11 and result["timing"]["total_s"] > 0
+    assert result["timing"]["duration_s"] == len(expected)/30
+    assert "volcvod" not in str(result)
     assert _decoded_colors(ffmpeg, target / "clean.mp4") == expected
     audio = _audio(ffmpeg, target / "clean.mp4")
     assert abs(len(audio) - len(expected)*1600) < 1024 and audio.std() > 1000

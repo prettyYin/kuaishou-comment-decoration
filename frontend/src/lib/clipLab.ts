@@ -82,6 +82,7 @@ export interface CleanTrial {
   times: { inference: number; total: number };
 }
 export interface CloudJob extends ClipExport {
+  timing: { duration_s: number | null; cloud_s: number | null; total_s: number | null } | null;
   shot: number | null;
   count: number;
   resume: boolean;

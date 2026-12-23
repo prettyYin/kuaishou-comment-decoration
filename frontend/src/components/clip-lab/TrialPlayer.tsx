@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Maximize, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from "lucide-react";
-import { clipApi, type CleanTrial, type ClipDetail } from "@/lib/clipLab";
+import { clipApi, type CleanTrial, type CloudJob, type ClipDetail } from "@/lib/clipLab";
 import { frameAt, frameTime, timecode } from "./reviewClock";
 
 function duration(seconds: number) {
@@ -8,11 +8,26 @@ function duration(seconds: number) {
   return s >= 60 ? Math.floor(s / 60) + " 分 " + s % 60 + " 秒" : s + " 秒";
 }
 
+// MediaKit Pro uses the entire output duration when no time filter is provided.
+export function estimatedCost(seconds: number) {
+  const amount = seconds / 60;
+  return amount < .005 ? "不足 ¥0.01" : "约 ¥" + amount.toFixed(2);
+}
+
+export function cloudSummary({ timing }: CloudJob) {
+  if (!timing) return "";
+  return [
+    timing.cloud_s != null && "云端 " + duration(timing.cloud_s),
+    timing.total_s != null && "总用时 " + duration(timing.total_s),
+    timing.duration_s != null && "费用" + estimatedCost(timing.duration_s),
+  ].filter(Boolean).join("　");
+}
+
 interface Props {
   source: ClipDetail;
   shot: number;
   trial?: CleanTrial;
-  cloudId?: number;
+  cloud?: CloudJob;
   initialFrame: number;
   onDismiss: () => void;
 }
@@ -56,7 +71,8 @@ function DetailZoom({ video }: { video: HTMLVideoElement }) {
   return <canvas ref={canvas} aria-hidden="true" title="移动指针查看细节" />;
 }
 
-export function TrialPlayer({ source, shot, trial, cloudId, initialFrame, onDismiss }: Props) {
+export function TrialPlayer({ source, shot, trial, cloud, initialFrame, onDismiss }: Props) {
+  const cloudId = cloud?.id;
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -183,6 +199,9 @@ export function TrialPlayer({ source, shot, trial, cloudId, initialFrame, onDism
             onClick={() => void (document.fullscreenElement === panel.current
               ? document.exitFullscreen() : panel.current?.requestFullscreen())?.catch(() => {})}><Maximize size={15} /></button>}
         </div>
+        {cloud?.timing && <div className="clip-trial-stats" title="总用时含本机准备和传输。费用按精细化版每分钟 1 元估算，实际以账单为准。">
+          <span>AI MediaKit</span><span>{cloudSummary(cloud)}</span>
+        </div>}
         {trial && <div className="clip-trial-stats">
           <span>ProPainter · {trial.input_width} × {trial.input_height}</span>
           <span>推理 {duration(trial.times.inference)}　总用时 {duration(trial.times.total)}</span>

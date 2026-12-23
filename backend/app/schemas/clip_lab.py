@@ -139,7 +139,14 @@ class ClipCloudIn(ClipExportIn):
     shot: StrictInt | None = Field(gt=0)
 
 
+class ClipCloudTiming(BaseModel):
+    duration_s: float | None = None
+    cloud_s: int | None = None
+    total_s: float | None = None
+
+
 class ClipCloudJob(ClipExportOut):
+    timing: ClipCloudTiming | None = None
     shot: int | None
     count: int
     resume: bool

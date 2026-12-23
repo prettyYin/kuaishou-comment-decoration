@@ -6,7 +6,7 @@ import { PERMS } from "@/lib/permissions";
 import { clipApi, type CleanJob, type CloudJob, type ClipDetail } from "@/lib/clipLab";
 import { frameTime, timecode } from "./reviewClock";
 import { SourceFrame, SourceFrames } from "./SourceFrame";
-import { TrialPlayer } from "./TrialPlayer";
+import { TrialPlayer, cloudSummary, estimatedCost } from "./TrialPlayer";
 import type { Preview } from "./usePreview";
 import { Modal } from "@/components/Modal";
 import { VolcSettings } from "./VolcSettings";
@@ -175,6 +175,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
   const [clip, setClip] = useState<number | "trial" | undefined>(() => {
     const view = new URLSearchParams(location.search).get("view");
     if (view === "propainter" || view === "trial") return "trial";
+    if (view === "mediakit") return Number(new URLSearchParams(location.search).get("job")) || undefined;
   });
   const jobs = job?.jobs ?? [];
   const running = jobs.find(isRunning);
@@ -212,7 +213,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
     {settings && <VolcSettings onClose={() => { setSettings(false); retry(); }} />}
     {clip === "trial" && job?.trial && <TrialPlayer source={source} trial={job.trial} shot={job.trial.shot}
       initialFrame={preview.frame} onDismiss={() => setClip(undefined)} />}
-    {single?.shot && <TrialPlayer source={source} shot={single.shot} cloudId={single.id}
+    {single?.shot && <TrialPlayer source={source} shot={single.shot} cloud={single}
       initialFrame={preview.frame} onDismiss={() => setClip(undefined)} />}
     {cloudOpen && job && <Modal open onClose={() => setCloudOpen(false)}
       title="火山引擎去字幕" subtitle="AI MediaKit · 字幕擦除精细化版">
@@ -233,7 +234,8 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
             ? <p>{admin ? <button type="button" className="theme-text-accent underline" onClick={openSettings}>
               配置 AI MediaKit 密钥</button> : "请联系管理员配置 AI MediaKit 密钥。"}</p>
             : (!current || current.status === "failed") && <div className="flex flex-wrap items-center gap-2 justify-between">
-              <span className="text-xs theme-text-muted">{current?.resume ? "继续查询已提交的任务。" : "云端处理按火山引擎规则计费。"}</span>
+              <span className="text-xs theme-text-muted">{current?.resume ? "继续查询已提交的任务。"
+                : "本次擦除" + estimatedCost((endMs-startMs)/1000)}</span>
               <button type="button" disabled={pending || !!error} className="theme-btn-primary px-4 py-2 rounded-xl disabled:opacity-50"
                 onClick={() => void start(scope)}>{pending ? "提交中…" : current?.resume ? "继续查询" : "确认上传并去字幕"}</button>
             </div>}
@@ -245,11 +247,15 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
             {item.status === "ready" ? <>
               <button type="button" className="theme-text-accent" onClick={() => watch(item)}>预览</button>
               {editable && <CleanDownloads job={item} name={source.original_name} />}
+              {item.timing && <span className="w-full theme-text-muted text-xs">{cloudSummary(item)}</span>}
             </> : item.status === "failed"
               ? <span className="text-rose-500 text-xs">{item.error || "处理失败"}</span>
               : <span className="text-xs" role="status">{progressLabel(item)}</span>}
           </div>)}
         </div>}
+        <p className="text-xs theme-text-muted leading-5">
+          按<a target="_blank" rel="noreferrer" className="underline" href="https://docs.volcengine.com/docs/intelligent-processing/video-tool-billing?lang=zh">精细化版每分钟 1 元</a>估算，实际费用以火山账单为准。总用时含本机处理和传输。
+        </p>
       </div>
     </Modal>}
     {source.clean_enabled && cut == null && <div className="clip-clean-bar">

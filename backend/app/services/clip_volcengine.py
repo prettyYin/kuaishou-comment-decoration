@@ -188,7 +188,15 @@ def _receive(key, task, path):
             if not url:
                 raise CloudError("任务完成但未返回成片地址，请在火山控制台查看")
             transfer(url, path)
-            return
+            # Only keep timing data. Signed URLs must never be saved in job results.
+            begin, finish = data.get("created_at"), data.get("finished_at")
+            timing = {}
+            if isinstance(begin, int) and isinstance(finish, int) and 0 < begin <= finish:
+                timing["cloud_s"] = finish - begin
+            seconds = result.get("duration")
+            if isinstance(seconds, (int, float)) and 0 < seconds < 86400:
+                timing["duration_s"] = seconds
+            return timing
         if state in ("failed", "cancelled", "canceled"):
             raise RemoteFailure("火山引擎任务失败，请在控制台检查视频规格、余额和权限")
         time.sleep(5)
@@ -230,6 +238,8 @@ def _package(source, revision, work, info, first, end, shot, received, dest, pro
 def process(source, revision, request, progress, checkpoint):
     if not settings.CLIP_CLEAN or not request or not request.get("token"):
         raise CloudError("未启用火山去字幕或缺少上传确认")
+    started = time.monotonic()
+    resumed = bool(request.get("task_id"))
     with database.SessionLocal() as db:
         key = _key(db, "mediakit")
     work = media_path(source.work_key)
@@ -253,7 +263,7 @@ def process(source, revision, request, progress, checkpoint):
         progress(45)
         received = folder / "output.mp4"
         try:
-            _receive(key, request["task_id"], received)
+            timing = _receive(key, request["task_id"], received)
         except RemoteFailure:
             checkpoint({"shot": shot, "token": uuid4().hex})
             raise
@@ -261,4 +271,7 @@ def process(source, revision, request, progress, checkpoint):
         dest = folder / "publish"
         result = _package(source, revision, work, info, first, end, shot, received, dest, progress)
         dest.replace(target)
-        return {**result, "root": root, "shot": shot}
+        # An interrupted local run cannot be timed reliably from a later retry.
+        if not resumed:
+            timing["total_s"] = round(time.monotonic() - started, 3)
+        return {**result, "root": root, "shot": shot, "timing": timing}

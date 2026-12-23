@@ -581,7 +581,7 @@ def _cloud_jobs(db, revision, *, lock=False):
 
 def _cloud_out(job):
     data = job.result or {}
-    return ClipCloudJob(**_export_out(job).model_dump(), shot=data.get("shot"),
+    return ClipCloudJob(**_export_out(job).model_dump(), shot=data.get("shot"), timing=data.get("timing"),
                         count=data.get("count", 0), resume=bool(data.get("task_id")))
 
 
