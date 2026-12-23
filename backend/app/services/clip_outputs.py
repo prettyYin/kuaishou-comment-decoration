@@ -2,6 +2,7 @@
 import shutil
 from collections import defaultdict
 from datetime import timedelta, timezone
+from bisect import bisect_left
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
@@ -96,7 +97,21 @@ def publish(db, job):
     kept = []
     for row in plan.positions:
         v = row.replacement
-        if v:
+        if v and v.edits:
+            from app.services.clip_subshots import intervals
+            donor = inputs.movies[v.source_id]
+            for x, y in intervals(donor, v):
+                edit = v.edits.get(x)
+                start = row.start_ms+(donor.times[x]-donor.times[v.start_frame])/v.speed
+                at = bisect_left(inputs.main.times, start-.001)
+                if edit:
+                    credit(assets[edit.asset_id], at, edit.start_frame, edit.end_frame, start, 1/edit.speed)
+                else:
+                    child = next((a for a in assets.values() if a.source_id == v.source_id and
+                                  a.kind == "shot" and (a.start_frame, a.end_frame) == (x, y)), None)
+                    if child:
+                        credit(child, at, x, y, start, 1/v.speed)
+        elif v:
             credit(assets[v.asset_id], row.start_frame, v.start_frame, v.end_frame, row.start_ms,
                    (row.end_ms-row.start_ms)/v.duration_ms)
         elif kept and kept[-1][1] == row.start_frame:

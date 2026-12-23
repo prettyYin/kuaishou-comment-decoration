@@ -13,10 +13,11 @@ class Pick:
     origins: frozenset
     repeat: int
     pinned: bool = False
+    slot: str | None = None
 
     @property
     def at(self):
-        return str(self.row.start_frame)
+        return self.slot or str(self.row.start_frame)
 
 
 def picture(picks):
@@ -101,18 +102,49 @@ class Space:
         return tuple(sorted(picture(picks).items())) in self.banned
 
     def generate(self, us, preferred=None):
-        # Traverse different position masks before alternate cuts at the same positions.
-        def walk(n, state, changed, left, picks):
+        ordered = self.groups
+        if preferred:
+            ordered = [sorted(g, key=lambda p: recipe([p]).get(p.at) != preferred.get(p.at)) for g in ordered]
+
+        def steps(n, state, changed, left, group):
+            for p in group:
+                step = self.advance(n, state, changed, p)
+                if step and self.counts(*step).get(left-p.repeat):
+                    yield p, (*step[1:], left-p.repeat)
+
+        # Enumerate feasible sets of changed positions before a second edit at any set.
+        # Equivalent prefixes with the same remaining constraints only need one visit.
+        def masks(n, states, groups):
+            if n == len(ordered):
+                yield groups
+                return
+            split = {}
+            for pick in ordered[n]:
+                split.setdefault(bool(pick.row.replacement), []).append(pick)
+            for group in split.values():
+                later = {step for state in states for _, step in steps(n, *state, group)}
+                if later:
+                    yield from masks(n+1, later, groups+[group])
+
+        def walk(n, state, changed, left, picks, groups):
             if n == len(self.groups):
                 if changed and not left and not self.taken(picks):
                     yield picks
                 return
-            group = self.groups[n]
-            if preferred is not None:
-                group = sorted(group, key=lambda p: recipe([p]).get(p.at) != preferred.get(p.at))
-            for p in group:
-                step = self.advance(n, state, changed, p)
-                if step and self.counts(*step).get(left-p.repeat):
-                    yield from walk(*step, left-p.repeat, picks+[p])
+            for p, step in steps(n, state, changed, left, groups[n]):
+                yield from walk(n+1, *step, picks+[p], groups)
 
-        yield from walk(0, self.start, self.changed, us-self.offset, self.fixed)
+        start = self.start, self.changed, us-self.offset
+        waiting = []
+        for groups in masks(0, {start}, []):
+            variants = walk(0, *start, self.fixed, groups)
+            if (first := next(variants, None)) is not None:
+                yield first
+                waiting.append(variants)
+        while waiting:
+            more = []
+            for variants in waiting:
+                if (picks := next(variants, None)) is not None:
+                    yield picks
+                    more.append(variants)
+            waiting = more

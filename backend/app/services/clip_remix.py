@@ -212,6 +212,12 @@ class Inputs:
                 raise ValueError(STALE)
             used.add(asset.source_id)
             clips.append(dict(at=row.start_frame, asset=_asset_identity(asset), files=self.resolve(view)))
+            if item.edits:
+                from app.services.clip_subshots import assemble
+                if any(edit.original and not plan.trial for edit in item.edits.values()):
+                    raise ValueError(STALE)
+                assemble(self, clips[-1], item)
+                used.update(edit.source_id for edit in item.edits.values())
         examples = clip_actions.examples_path(self.main.source.brand_id, self.main.source.spu_id)
         return dict(movies={str(sid): self.movies[sid].identity for sid in used}, clips=clips,
                     catalog=media.stamp(examples) if examples.is_file() else None)
@@ -325,6 +331,7 @@ def validate(db, job):
     if not source or plan.source_id != source.id or plan.version != source.version:
         raise ValueError(STALE)
     ids = {r.replacement.asset_id for r in plan.positions if r.replacement}
+    ids.update(edit.asset_id for r in plan.positions if r.replacement for edit in r.replacement.edits.values())
     inputs = Inputs(db, source, ids)
     frozen = inputs.freeze(plan)
     if job.result.get("studio"):

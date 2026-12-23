@@ -25,6 +25,7 @@ class Replacement(BaseModel):
     duration_ms: float
     speed: float
     speech: str
+    edits: dict[int, "Replacement"] = Field(default_factory=dict)
 
 
 class Position(BaseModel):

@@ -21,6 +21,7 @@ from app.models import ClipJob, ClipSource, utcnow_naive
 from app.models.clip_studio import ClipLocks, ClipOutput
 from app.schemas.clip_remix import RemixPlan
 from app.services import clip_engine, clip_library, clip_outputs as outputs, clip_remix as remix
+from app.services.clip_candidates import View
 from app.services.clip_combinations import recipe
 from app.services.clip_lab_storage import media_path
 from app.services.clip_studio import REVIEW, Studio, donor_children, snapshot
@@ -34,11 +35,12 @@ class Request(BaseModel):
     trial: bool = False
     target: StrictInt | None = None
     selection: dict[str, tuple[int, int | None]] | None = None
-    toggle: int | None = None
+    toggle: int | str | None = None
 
 
 class Batch(Request):
     version: StrictInt
+    confirm_pins: bool = False
     token: str
     count: StrictInt = Field(gt=0)
     # The endpoints of a wider range are always explicit and independently verified.
@@ -102,7 +104,7 @@ def _select(studio, data):
     if data.selection is not None:
         wanted = {k: list(v) for k, v in data.selection.items()}
         if data.toggle is not None:
-            group = next((g for g in studio.groups if g[0].row.start_frame == data.toggle), [])
+            group = next((g for g in studio.groups if g[0].at == str(data.toggle)), [])
             if len(group) < 2:
                 raise HTTPException(409, "此位置已固定或没有可用候选")
             key = str(data.toggle)
@@ -172,9 +174,20 @@ def pin(source_id: int, data: Pin, user: Reader, db: DB):
                 if sub and not any(c["key"] == data.key for row in plan.positions
                                    for c in donor_children(studio.inputs, row)):
                     raise ValueError(REVIEW)
-            elif sub:
-                raise ValueError(REVIEW)
-            item = snapshot(studio.main, entry, job, sub)
+            if sub and not job:
+                template = next((t for t in items if t["key"].startswith(root + "/")), None)
+                if not template or not template["rows"]:
+                    raise ValueError(REVIEW)
+                saved = template["rows"][0]
+                asset = studio.inputs.assets[saved["asset"]]
+                donor = studio.inputs.donor(View(asset, saved["segment"]))
+                view = View(asset, saved["segment"])
+                cuts = [view.start, *(c for c in donor.revision.cuts if view.start < c < view.end), view.end]
+                if not any(sub == f"{a}-{b}" for a, b in zip(cuts, cuts[1:])):
+                    raise ValueError(REVIEW)
+                item = dict(template, key=data.key)
+            else:
+                item = snapshot(studio.main, entry, job, sub)
             if not data.confirm and old and any(
                     t["frames"][0] < entry.end and t["frames"][-1] > entry.start
                     and t["job"] != item["job"] for t in old.items):
@@ -207,18 +220,21 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
         tree = studio.tree(view)
     repeat = sum(p.repeat for p in selected)
     cap = studio.space.capacity
-    return dict(plan=plan, version=version, pins=_pins(studio.locks.values()), tree=tree,
+    return dict(plan=plan, version=version, pins=_pins(studio.locks.values()), tree=tree, conflict=studio.conflict,
                 capacity=list(cap.items()), repeat=repeat, total=studio.total, scale=studio.scale,
                 estimate=outputs.estimate(source), available=outputs.available(db),
                 taken=studio.space.taken(selected), excess=studio.space.excess,
-                pinned=[p.row.start_frame for p in selected if p.pinned],
-                choices=[g[0].row.start_frame for g in studio.groups if len(g) > 1])
+                pinned=[p.row.start_frame for p in selected if p.pinned and not p.slot],
+                choices=[g[0].row.start_frame for g in studio.groups if len(g) > 1 and not g[0].slot],
+                siblings=[g[0].slot for g in studio.groups if len(g) > 1 and g[0].slot])
 
 
 @router.post("/{source_id}/batches")
 def submit(source_id: int, data: Batch, user: Exporter, db: DB):
     source, _, _, brand, product, _ = _one(db, user, source_id, ready=True)
     studio, version = _current(db, user, source, data)
+    if studio.conflict and not data.confirm_pins:
+        raise HTTPException(409, "当前固定与上版画面冲突，请确认后生成")
     first = _select(studio, data)
     space = studio.space
     with _checked():
@@ -240,6 +256,12 @@ def submit(source_id: int, data: Batch, user: Exporter, db: DB):
     submitted = datetime.now(outputs.BEIJING).replace(tzinfo=None)
     ids = []
     try:
+        if version:
+            # Serialize submission with simultaneous changes to this user's locks.
+            locked = db.execute(update(ClipLocks).filter_by(user_id=user.id, source_id=source_id,
+                                version=version).values(version=version))
+            if not locked.rowcount:
+                raise HTTPException(409, "固定状态已改变，请刷新后重试")
         for level in levels:
             for picks in space.generate(level, recipe(first)):
                 ids.append(outputs.add(db, user, studio, picks, batch, data.parent, submitted, brand, product))

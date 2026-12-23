@@ -1,7 +1,8 @@
 """Build the lock tree and the eligible picture combinations for one original."""
 from collections import Counter, defaultdict
 
-from app.schemas.clip_remix import RemixPlan
+from app.schemas.clip_remix import RemixPlan, Replacement
+from app.services.clip_subshots import assemble, intervals
 from app.services import clip_candidates as match, clip_remix as remix
 from app.services.clip_combinations import Pick, Space, picture, recipe
 
@@ -19,9 +20,12 @@ def walk(entries):
         yield from walk(e.children)
 
 
-def identity(v):
+def identity(v, copies):
     # Group other edits by confirmed footage, never by a visual similarity label.
-    tokens = tuple(dict.fromkeys(t for t, _, _ in v.copies()))
+    # One common reel can hold independent, disjoint scenes. Collapse other
+    # edits of the same scene without collapsing the entire reel.
+    tokens = tuple(dict.fromkeys((t, min([a] + [x for x, y in copies[t] if x < b and y > a]))
+                                 for t, a, b in v.copies()))
     if tokens:
         return ["copies", *tokens]
     a = v.asset
@@ -72,7 +76,8 @@ def snapshot(main, e, job=None, sub=None):
             if v := r["replacement"]:
                 clip = next(c for c in job.result["inputs"]["clips"] if c["at"] == r["start_frame"])
                 rows.append(dict(start=r["start_frame"], end=r["end_frame"], clip=clip,
-                                 asset=v["asset_id"], segment=v["segment"], speed=v["speed"]))
+                                 asset=v["asset_id"], segment=v["segment"], speed=v["speed"],
+                                 edits=v.get("edits", {})))
     return dict(key=code(e) + (f"/{sub}" if sub else ""), name=e.data["name"], frames=bounds(main, e),
                 rows=rows, job=job.id if job else None, trial=bool(job and job.result["plan"]["trial"]))
 
@@ -88,7 +93,8 @@ def donor_children(inputs, row):
     def time(f):
         return row.start_ms + (donor.times[f]-donor.times[v.start_frame]) / v.speed
     return [dict(key=f"{row.start_frame}-{row.end_frame}/{a}-{b}", start_ms=time(a), end_ms=time(b),
-                 first=1+sum(c <= a for c in donor.revision.cuts), name=v.name, children=[])
+                 slot=f"{row.start_frame}/{a}", first=1+sum(c <= a for c in donor.revision.cuts),
+                 name=v.edits[a].name if a in v.edits else v.name, children=[])
             for a, b in zip(points, points[1:])]
 
 
@@ -116,9 +122,18 @@ class Studio:
             for t, a, b in match.View(remix._target(self.main, e)).copies():
                 self.copies[t].append((a, b))
         self.pool = match.Pool(inputs.assets.values())
+        self.evidence = defaultdict(list)
+        for view in self.pool.views:
+            if view.segment is None:
+                for t, a, b in view.copies():
+                    self.evidence[t].append((a, b))
         self.portraits = [v for v in inputs.assets.values() if v.family_key and v.origin_key]
         self.base = {str(r["start_frame"]): [r["replacement"]["asset_id"], r["replacement"]["segment"]]
                      for r in parent.result["plan"]["positions"] if r["replacement"]} if parent else {}
+        if parent:
+            for row in parent.result["plan"]["positions"]:
+                for at, edit in (row["replacement"] or {}).get("edits", {}).items():
+                    self.base[f"{row['start_frame']}/{at}"] = [edit["asset_id"], edit["segment"]]
         self.groups = []
         for entry in self.entries:
             self.add(entry)
@@ -141,6 +156,16 @@ class Studio:
                 unique.setdefault(p.visual, p)
             group[:] = [*unique.values(), kept]
         self.space = Space(self.groups, history)
+        self.conflict = False
+        if parent:
+            for p in self.space.fixed:
+                if p.pinned and recipe([p]).get(p.at) != self.base.get(p.at):
+                    self.conflict = True
+            for row in parent.result["plan"]["positions"]:
+                if row["replacement"] and any(
+                        p.pinned and row["start_frame"] < p.row.start_frame < row["end_frame"]
+                        for p in self.space.fixed):
+                    self.conflict = True
         self.total = round(self.main.times[-1]*self.scale/1000)
 
     def add(self, e, local=False):
@@ -165,13 +190,22 @@ class Studio:
             if not a or (a.original and not self.trial) or (fixed["start"], fixed["end"]) != (e.start, e.end):
                 raise ValueError(REVIEW)
             v = match.View(a, fixed["segment"])
-            if (remix._asset_identity(a) != fixed["clip"]["asset"] or
-                    self.inputs.resolve(v) != fixed["clip"]["files"]):
+            if remix._asset_identity(a) != fixed["clip"]["asset"]:
                 raise ValueError(REVIEW)
-            p = self.pick(target, v, length, "已固定成片画面", True)
+            partial = "/" in lock["key"]
+            p = self.pick(target, v, length, "已固定子镜，其他画面须通过衔接检查" if partial else "已固定成片画面", True)
             if p.row.replacement.speed != fixed["speed"]:
                 raise ValueError(REVIEW)
+            clip = dict(files=self.inputs.resolve(v))
+            original = p.row.replacement.model_copy(update={"edits": {
+                int(at): Replacement.model_validate(edit) for at, edit in fixed.get("edits", {}).items()}})
+            if original.edits:
+                assemble(self.inputs, clip, original)
+            if clip["files"] != fixed["clip"]["files"] or clip.get("edits") != fixed["clip"].get("edits"):
+                raise ValueError(REVIEW)
             self.groups.append([p])
+            if partial or original.edits:
+                self.siblings(e, target, v, original, partial)
             return
         if lock:
             options = match.Matches([], "已固定原画面")
@@ -192,15 +226,74 @@ class Studio:
         choices.append(Pick(row, "", origins(view, self.main), length, bool(lock)))
         self.groups.append(choices)
 
+    def siblings(self, e, target, view, item, partial):
+        # The child lock preserves its complete physical interval and inherited speed.
+        # No local swaps can be inferred from a matching action alone.
+        movie = self.inputs.donor(view)
+        children = {(a.start_frame, a.end_frame): a for a in self.inputs.assets.values()
+                    if a.source_id == item.source_id and a.kind == "shot"}
+        for a, b in intervals(movie, item):
+            child = children.get((a, b))
+            at = f"{e.start}/{a}"
+            pin = self.locks.get(f"{code(e)}/{a}-{b}")
+            edit = item.edits.get(a)
+            if pin:
+                saved = pin["rows"][0]
+                if (saved["asset"], saved["segment"], saved["speed"]) != (item.asset_id, item.segment, item.speed):
+                    raise ValueError(REVIEW)
+                stored = saved.get("edits", {}).get(str(a))
+                edit = Replacement.model_validate(stored) if stored else None
+            locked = bool(pin) or not partial
+            if not child:
+                if edit:
+                    raise ValueError(REVIEW)
+                continue
+            length = round((movie.times[b]-movie.times[a]) / item.speed * self.scale/1000)
+            base = repeated(match.View(child), movie, self.main, self.copies, length)
+            opts = self.pool.find(match.View(child), keep=False, local=True, duration=1)
+            variants = []
+            for alt in opts.choices:
+                if alt.asset.original and not self.trial:
+                    continue
+                donor = self.inputs.donor(alt)
+                speed = (donor.times[alt.end]-donor.times[alt.start]) * item.speed/(movie.times[b]-movie.times[a])
+                if not .8-1e-8 <= speed <= 1.2+1e-8 or match.overlap(match.View(target), alt):
+                    continue
+                try:
+                    self.inputs.resolve(alt)
+                except (KeyError, OSError, ValueError):
+                    continue
+                choice = self.pick(target, alt, length, "子镜衔接已核对", locked)
+                choice.row.replacement.speed = round(speed, 8)
+                choice.repeat -= base
+                choice.slot = at
+                variants.append(choice)
+            if locked:
+                if edit:
+                    keep = next((p for p in variants if p.row.replacement == edit), None)
+                    if not keep:
+                        raise ValueError(REVIEW)
+                    self.groups.append([keep])
+            elif variants:
+                variants.sort(key=lambda p: abs(p.row.replacement.speed-1))
+                variants.append(Pick(remix.position(self.inputs, target, None, "保持原有衔接"),
+                                     "", frozenset(), 0, slot=at))
+                self.groups.append(variants)
+
     def pick(self, target, v, length, reason=None, pinned=False):
         row = remix.position(self.inputs, target, v, reason)
         movie = self.inputs.donor(v)
-        return Pick(row, remix.digest([row.end_frame, identity(v)]), origins(v, movie),
+        return Pick(row, remix.digest([row.end_frame, identity(v, self.evidence)]), origins(v, movie),
                     repeated(v, movie, self.main, self.copies, length), pinned)
 
     def plan(self, picks):
         s = self.main.source
-        rows = sorted((p.row for p in picks), key=lambda r: r.start_frame)
+        rows = sorted((p.row.model_copy(deep=True) for p in picks if not p.slot), key=lambda r: r.start_frame)
+        by_start = {r.start_frame: r for r in rows}
+        for p in picks:
+            if p.slot and p.row.replacement:
+                start, child = map(int, p.slot.split("/"))
+                by_start[start].replacement.edits[child] = p.row.replacement
         plan = RemixPlan(source_id=s.id, original_name=s.original_name, version=s.version,
                          has_audio=s.stream_info["has_audio"], trial=self.trial, positions=rows,
                          token="", replaced=0, status="unchanged")
@@ -212,7 +305,9 @@ class Studio:
         return plan, frozen
 
     def tree(self, result=None):
-        actual = {row.start_frame: row for row in result.positions if row.replacement} if result else {}
+        actual = {row.start_frame: row for row in result.positions if row.replacement} if result else {
+            g[0].row.start_frame: g[0].row for g in self.groups
+            if g[0].pinned and not g[0].slot and g[0].row.replacement}
         def node(e):
             row = actual.get(e.start)
             children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind != "kol"

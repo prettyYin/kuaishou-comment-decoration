@@ -59,6 +59,7 @@ def render(source, plan, clips, output, preview, progress):
             offset = part["offset_ms"]
             factor = (clock[b] - clock[a]) / v.duration_ms
             first = clock[a] + offset * factor
+            factor *= part.get("stretch", 1)
             expected.extend(first + (t-local[x])*factor for t in local[x:y])
             i = len(pins) + 1
             pts = idx["frame_pts"]

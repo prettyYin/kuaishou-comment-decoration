@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from app import clip_worker
 from app.config import settings
-from app.models import ClipJob
+from app.models import ClipAsset, ClipJob
 from app.models.clip_studio import ClipOutput, ClipPlacement
 from app.services import clip_remix_media
 from test_clip_remix import API, ffmpeg, pair, scene
@@ -16,8 +16,13 @@ ROOT = API + "/studio"
 
 def payload(data, count=1, **extra):
     plan = data["plan"]
-    return dict(selection={str(r["start_frame"]): [r["replacement"]["asset_id"], r["replacement"]["segment"]]
-                           for r in plan["positions"] if r["replacement"]}, version=data["version"],
+    choices = {}
+    for row in plan["positions"]:
+        if item := row["replacement"]:
+            choices[str(row["start_frame"])] = [item["asset_id"], item["segment"]]
+            for start, edit in item["edits"].items():
+                choices[f"{row['start_frame']}/{start}"] = [edit["asset_id"], edit["segment"]]
+    return dict(selection=choices, version=data["version"],
                 token=plan["token"], trial=plan["trial"], count=count, **extra)
 
 
@@ -110,3 +115,38 @@ def test_studio_failure_retry(pair, client, db_session, super_admin_headers, mon
     db_session.expire_all()
     assert db_session.get(ClipJob, job).status == "ready"
     assert db_session.scalar(select(ClipPlacement))
+
+
+def test_locked_donor_child_keeps_speed_and_sibling_needs_scene(pair, db_session, client,
+                                                              super_admin_headers, tmp_path, ffmpeg):
+    from test_clip_engine import _decoded_colors
+    s, donor, _ = pair
+    db = db_session
+    url = ROOT + f"/{s.id}"
+    shots = list(db.scalars(select(ClipAsset).filter_by(source_id=donor.id, kind="shot")
+                            .order_by(ClipAsset.start_frame)))
+    for a in shots[:2]:
+        a.profile = dict(uses=["局部"], features=[], requires=[], role="positive", speech=False,
+                         scene="已确认衔接", copies=[], spans=[])
+    db.commit()
+
+    def post(path, **kw):
+        resp = client.post(url+path, headers=super_admin_headers, json=kw)
+        assert resp.is_success, resp.text[:300]
+        return resp.json()
+
+    first = post("/batches", **payload(post("/plan")))["ids"][0]
+    assert clip_worker.process_one()
+    post("/locks", job=first, key="0-60/20-48", version=0)
+    data = post("/plan", parent=first)
+    assert data["siblings"] == ["0/0"]
+    base = data["plan"]["positions"][0]["replacement"]
+    assert base["speed"] == .8 and base["edits"]["0"]["speed"] == 1.12
+    new = post("/batches", parent=first, **payload(data))["ids"][0]
+    assert clip_worker.process_one()
+    db.expire_all()
+    job = db.get(ClipJob, new)
+    assert job.status == "ready", job.error
+    assert _decoded_colors(ffmpeg, tmp_path/job.result["folder"]/"movie.mp4") == [2]*56+[0]*60+[1]*72
+    assert len(list(db.scalars(select(ClipPlacement).filter_by(output_id=new, asset_id=shots[1].id)))) == 2
+    assert db.get(ClipOutput, new).parent_id == first
