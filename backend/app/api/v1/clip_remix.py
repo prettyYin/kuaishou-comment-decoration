@@ -12,6 +12,7 @@ from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Reader, _one
 from app.config import settings
 from app.core.rbac import user_has_permissions
 from app.models import ClipJob, ClipOutputUsage
+from app.models.clip_studio import ClipOutput
 from app.schemas.clip_remix import RemixJob, RemixPlan, RemixRequest
 from app.services import clip_engine, clip_library, clip_library_media, clip_remix as remix
 from app.services.clip_lab_storage import media_path
@@ -76,24 +77,30 @@ def create(source_id: int, payload: RemixRequest, db: DB, user: Exporter) -> Rem
 
 def _job(db, user, job_id):
     job = db.get(ClipJob, job_id)
-    if not job or job.kind != "remix" or (job.result["plan"]["trial"] and not _developer(user)):
+    if not job or job.kind != "remix" or not _visible(db, user, job):
         raise HTTPException(404, "找不到该替换任务")
     _one(db, user, job.source_id, ready=True)
     return job
+
+
+def _visible(db, user, job):
+    if job.result.get("studio"):
+        out = db.get(ClipOutput, job.id)
+        return out and not out.deleted_at and (not out.trial or settings.CLIP_LAB_DEV)
+    return not job.result["plan"]["trial"] or _developer(user)
 
 
 @router.get("/sources/{source_id}/remixes")
 def recent(source_id: int, db: DB, user: Reader) -> list[int]:
     source = _one(db, user, source_id, ready=True)[0]
     stmt = select(ClipJob).filter_by(source_id=source.id, kind="remix").order_by(ClipJob.id.desc())
-    return [job.id for job in db.scalars(stmt.limit(20))
-            if not job.result["plan"]["trial"] or _developer(user)]
+    return [job.id for job in db.scalars(stmt.limit(20)) if _visible(db, user, job)]
 
 
 @router.get("/remixes/{job_id}")
 def status(job_id: int, db: DB, user: Reader) -> RemixJob:
     job = _job(db, user, job_id)
-    if job.status == "ready":
+    if job.status == "ready" and not job.result.get("studio"):
         with _checked():
             remix.validate(db, job)
     return _status(db, job)
@@ -104,7 +111,8 @@ def _file(db, user, job_id, filename):
     if job.status != "ready":
         raise HTTPException(409, "替换视频尚未生成成功")
     with _checked():
-        _, plan = remix.validate(db, job)
+        plan = (RemixPlan.model_validate(job.result["plan"]) if job.result.get("studio")
+                else remix.validate(db, job)[1])
         path = media_path(job.result["folder"] + "/" + filename)
         if (path.parent.parent != media_path(f"Remixes/{job.id}")
                 or clip_library_media.stamp(path) != job.result["files"][filename]):
@@ -121,6 +129,8 @@ def preview(job_id: int, db: DB, user: Reader) -> FileResponse:
 @router.post("/remixes/{job_id}/exports")
 def export(job_id: int, db: DB, user: Exporter) -> FileResponse:
     path, plan = _file(db, user, job_id, "movie.mp4")
+    if output := db.get(ClipOutput, job_id):
+        return FileResponse(path, media_type="video/mp4", headers=PRIVATE_MEDIA, filename=output.filename)
     if not plan.trial:
         rows = [dict(output_id=job_id, start_frame=r.start_frame, asset_id=r.replacement.asset_id)
                 for r in plan.positions if r.replacement]

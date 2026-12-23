@@ -277,27 +277,32 @@ def _options(inputs, targets, trial):
             yield _eligible(inputs, a, options, trial)
 
 
+def position(inputs, a, v, reason):
+    main = inputs.main
+    start, end = a.start_frame, a.end_frame
+    row = Position(first_shot=a.first_shot, last_shot=a.last_shot, start_frame=start, end_frame=end,
+                   start_ms=main.times[start], end_ms=main.times[end], name=a.name,
+                   speech=main.speech(start, end), requires=sorted(match.View(a).field("requires")),
+                   reason=reason or ("已确认不同源的同类妆造" if a.family_key else "用途、动作与口播要求匹配"))
+    if v:
+        donor, b = inputs.donor(v), v.asset
+        duration = donor.times[v.end] - donor.times[v.start]
+        row.replacement = Replacement(
+            asset_id=b.id, source_id=b.source_id, version=donor.revision.version,
+            original_name=donor.source.original_name, name=v.span["name"] if v.span else b.display_name,
+            original=b.original, segment=v.segment, first_shot=b.first_shot, last_shot=b.last_shot,
+            start_frame=v.start, end_frame=v.end, duration_ms=duration,
+            speed=round(duration / (row.end_ms-row.start_ms), 8), speech=donor.speech(v.start, v.end))
+    return row
+
+
 def build(inputs, trial):
     main = inputs.main
     targets = [_target(main, e) for e in timeline(main)]
     choices = match.allocate(list(_options(inputs, targets, trial)), _conflict)
     rows = []
     for a, (v, reason) in zip(targets, choices):
-        start, end = a.start_frame, a.end_frame
-        row = Position(first_shot=a.first_shot, last_shot=a.last_shot, start_frame=start, end_frame=end,
-                       start_ms=main.times[start], end_ms=main.times[end], name=a.name,
-                       speech=main.speech(start, end), requires=sorted(match.View(a).field("requires")),
-                       reason=reason or ("已确认不同源的同类妆造" if a.family_key else "用途、动作与口播要求匹配"))
-        if v:
-            donor, b = inputs.donor(v), v.asset
-            duration = donor.times[v.end] - donor.times[v.start]
-            row.replacement = Replacement(
-                asset_id=b.id, source_id=b.source_id, version=donor.revision.version,
-                original_name=donor.source.original_name, name=v.span["name"] if v.span else b.display_name,
-                original=b.original, segment=v.segment, first_shot=b.first_shot, last_shot=b.last_shot,
-                start_frame=v.start, end_frame=v.end, duration_ms=duration,
-                speed=round(duration / (row.end_ms-row.start_ms), 8), speech=donor.speech(v.start, v.end))
-        rows.append(row)
+        rows.append(position(inputs, a, v, reason))
     plan = RemixPlan(source_id=main.source.id, original_name=main.source.original_name,
                      version=main.source.version, has_audio=main.source.stream_info["has_audio"],
                      trial=trial, positions=rows, replaced=0, status="unchanged", token="")
@@ -321,6 +326,9 @@ def validate(db, job):
         raise ValueError(STALE)
     ids = {r.replacement.asset_id for r in plan.positions if r.replacement}
     inputs = Inputs(db, source, ids)
-    if inputs.main.revision.id != job.revision_id or inputs.freeze(plan) != job.result["inputs"]:
+    frozen = inputs.freeze(plan)
+    if job.result.get("studio"):
+        frozen.pop("catalog")
+    if inputs.main.revision.id != job.revision_id or frozen != job.result["inputs"]:
         raise ValueError(STALE)
     return inputs, plan

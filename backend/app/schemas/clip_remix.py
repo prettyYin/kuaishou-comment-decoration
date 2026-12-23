@@ -55,7 +55,7 @@ class RemixPlan(BaseModel):
 
 class RemixJob(BaseModel):
     id: int
-    status: Literal["queued", "processing", "ready", "failed"]
+    status: Literal["queued", "processing", "ready", "failed", "cancelled"]
     progress: int
     error: str | None
     plan: RemixPlan

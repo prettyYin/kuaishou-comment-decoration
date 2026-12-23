@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
@@ -22,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import database
 from app.config import settings
 from app.models import ClipJob, ClipRevision, ClipSource, utcnow_naive
+from app.models.clip_studio import ClipOutput
 from app.services import clip_originals
 from app.services.clip_actions import material_groups
 from app.services.clip_groups import MIN_SECONDS
@@ -88,10 +90,15 @@ def _claim() -> tuple[int, int] | None:
         (ClipJob.status == "processing") & (ClipJob.lease_until < now),
     )
     with database.SessionLocal() as db:
-        row = db.execute(
-            select(ClipJob.id, ClipJob.attempt).where(available, ClipJob.kind.in_(SUPPORTED_JOBS))
-            .order_by(ClipJob.kind == "mediakit", ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
-        ).first()
+        pending = (select(ClipJob.id, ClipJob.attempt).where(available, ClipJob.kind.in_(SUPPORTED_JOBS))
+                   .order_by(ClipJob.kind == "mediakit", ClipJob.kind.in_(("recommend", "script")), ClipJob.id))
+        row = db.execute(pending.limit(1)).first()
+        if row and (output := db.get(ClipOutput, row.id)):
+            free = shutil.disk_usage(settings.CLIP_MEDIA_ROOT).free
+            if output.estimate > free:
+                # Keep the reservation. Other, smaller tasks can still run.
+                row = db.execute(pending.where(~ClipJob.id.in_(select(ClipOutput.job_id)
+                                 .where(ClipOutput.estimate > free))).limit(1)).first()
         if row is None:
             return None
         job_id, attempt = row
@@ -287,6 +294,9 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             # Uploads to MediaKit require an explicit request for a specific scope.
         else:
             job.result = result
+            if job.kind == "remix" and result.get("studio"):
+                from app.services.clip_outputs import publish
+                publish(db, job)
             if job.kind == "recommend":
                 source = db.get(ClipSource, job.source_id)
                 if source and source.deleted_at is None:
@@ -324,7 +334,9 @@ def process_one() -> bool:
         else:
             message = "视频处理失败，请检查处理进程日志后重试"
         with database.SessionLocal() as db:
-            db.execute(_owned(job_id, attempt).values(status="failed", error=message, lease_until=None))
+            failed = db.execute(_owned(job_id, attempt).values(status="failed", error=message, lease_until=None))
+            if failed.rowcount:
+                db.execute(update(ClipOutput).where(ClipOutput.job_id == job_id).values(reservation=None))
             db.commit()
     return True
 

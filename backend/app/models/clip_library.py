@@ -7,6 +7,7 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueCo
 from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from app.models.base import BigIntPK, BigIntType, Base, MYSQL_TABLE_ARGS, SoftDeleteMixin, TimestampMixin
+from app.models.clip_studio import ClipPlacement
 
 
 class ClipLibraryImport(Base, TimestampMixin):
@@ -63,6 +64,8 @@ class ClipAsset(Base, TimestampMixin, SoftDeleteMixin):
     usage_count: Mapped[int] = column_property(
         select(func.count()).where(ClipOutputUsage.asset_id == id)
         .correlate_except(ClipOutputUsage).scalar_subquery()
+        + select(func.count()).where(ClipPlacement.asset_id == id)
+        .correlate_except(ClipPlacement).scalar_subquery()
     )
     source_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_sources.id"))
     spu_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brand_spus.id"))

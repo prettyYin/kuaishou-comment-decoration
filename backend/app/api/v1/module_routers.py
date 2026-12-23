@@ -8,6 +8,7 @@ from app.api.v1.brands import router as brands_router
 from app.api.v1.clip_lab import router as clip_lab_router
 from app.api.v1.clip_library import router as clip_library_router
 from app.api.v1.clip_remix import router as clip_remix_router
+from app.api.v1.clip_studio import router as clip_studio_router
 from app.api.v1.comments import router as comments_router
 from app.api.v1.feishu import router as feishu_router
 from app.api.v1.live import router as live_router
@@ -23,6 +24,7 @@ def register_module_routers(app: FastAPI) -> None:
     module_router.include_router(clip_lab_router)
     module_router.include_router(clip_library_router)
     module_router.include_router(clip_remix_router)
+    module_router.include_router(clip_studio_router)
     module_router.include_router(live_router)
     module_router.include_router(feishu_router)
     module_router.include_router(materials_router)
