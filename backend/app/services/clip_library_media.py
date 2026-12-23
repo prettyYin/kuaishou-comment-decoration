@@ -198,7 +198,8 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
         mid, a, b = asset.slices[0]
         if (a, b) == (files[mid].start_frame, files[mid].end_frame):
             return inputs[0][0]
-    token = hashlib.sha256(json.dumps([1, asset.revision_id, identity]).encode()).hexdigest()[:24]
+    version = 2 if mode == "cover" else 1
+    token = hashlib.sha256(json.dumps([version, asset.revision_id, identity]).encode()).hexdigest()[:24]
     ext = "jpg" if mode == "cover" else "mp4"
     dest = media_path(f"Cache/library/{asset.id}/{token}-{mode}.{ext}")
     slices, work = asset.slices, source.work_key
@@ -213,13 +214,10 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
         info = engine._load_index(media_path(work))
         times = clock(info)
         if mode == "cover":
-            path, start, end = inputs[0]
-            # Seek between successive validated PTS to avoid decoding a whole recommendation.
-            base = slices[0][1] - start
-            n = base + (start + end - 1) // 2
-            seek = ((times[n] + times[max(base, n-1)]) / 2 - times[base]) / 1000
+            path, start, _ = inputs[0]
+            # Match the preview's first decoded frame, even for VFR and nonzero slice offsets.
             engine._run([engine._tool("ffmpeg"), "-v", "error", "-nostdin", *engine._INPUT_OPTIONS,
-                         "-ss", f"{seek:.9f}", "-i", str(path), "-an", "-vf",
+                         "-i", str(path), "-an", "-vf", f"trim=start_frame={start},setpts=PTS-STARTPTS,"
                          "scale=360:360:force_original_aspect_ratio=decrease", "-frames:v", "1", str(output)])
         else:
             expected = [0.]

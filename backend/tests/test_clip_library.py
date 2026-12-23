@@ -117,9 +117,13 @@ def test_search_export_reopen_retry_and_scope(scene, db_session, client, tmp_pat
     url = f"{URL}/{item['id']}"
     detail = client.get(url, headers=h).json()
     assert detail["children"][1]["id"] == before.id
-    assert client.get(url + "/cover", headers=h).content.startswith(b"\xff\xd8")
+    cover = tmp_path / "first.jpg"
+    cover.write_bytes(client.get(url + "/cover", headers=h).content)
+    assert cover.read_bytes().startswith(b"\xff\xd8")
     assert client.get(url + "/preview", headers=h).status_code == 200
     colors = _decoded_colors(ffmpeg, tmp_path / s.storage_key)
+    pixel = _ff(ffmpeg, "-i", cover, "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
+    assert pixel.index(max(pixel)) == colors[267] != colors[274]
     for asset, title, a, b in zip([item, *detail["children"]], [NAME, "抹黑眼圈", "单手抹开_展示美好"],
                                    [267, 267, 282], [474, 282, 474]):
         path = f"{URL}/{asset['id']}/exports"
