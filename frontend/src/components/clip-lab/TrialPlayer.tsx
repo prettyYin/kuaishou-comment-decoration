@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Maximize, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from "lucide-react";
 import { clipApi, type CleanTrial, type ClipDetail } from "@/lib/clipLab";
-import { timecode } from "./reviewClock";
-
-type View = "comparison" | "shot";
+import { frameAt, frameTime, timecode } from "./reviewClock";
 
 function duration(seconds: number) {
   const s = Math.round(seconds);
@@ -12,12 +10,13 @@ function duration(seconds: number) {
 
 interface Props {
   source: ClipDetail;
-  trial: CleanTrial;
+  shot: number;
+  trial?: CleanTrial;
+  cloudId?: number;
   initialFrame: number;
   onDismiss: () => void;
 }
 
-// All three close-ups come from the same decoded video frame, including on seek.
 function DetailZoom({ video }: { video: HTMLVideoElement }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -27,19 +26,17 @@ function DetailZoom({ video }: { video: HTMLVideoElement }) {
     let x = .5, y = .5;
     function draw() {
       if (video.readyState < 2) return;
-      const w = video.videoWidth, h = video.videoHeight / 3;
-      if (el.width !== w || el.height !== h * 3) {
+      const w = video.videoWidth, h = video.videoHeight;
+      if (el.width !== w || el.height !== h) {
         el.width = w;
-        el.height = h * 3;
+        el.height = h;
       }
-      for (let i = 0; i < 3; i++) {
-        ctx!.drawImage(video, x*w/2, i*h + y*h/2, w/2, h/2, 0, i*h, w, h);
-      }
+      ctx!.drawImage(video, x*w/2, y*h/2, w/2, h/2, 0, 0, w, h);
     }
     function pan(event: PointerEvent) {
       const rect = el.getBoundingClientRect();
       x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-      y = Math.min(1, Math.max(0, (event.clientY - rect.top) * 3 / rect.height)) % 1;
+      y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
       draw();
     }
     let callback = 0;
@@ -56,59 +53,58 @@ function DetailZoom({ video }: { video: HTMLVideoElement }) {
       el.removeEventListener("pointermove", pan);
     };
   }, [video]);
-  return <canvas ref={canvas} aria-hidden="true" title="移动指针，同步查看三版细节" />;
+  return <canvas ref={canvas} aria-hidden="true" title="移动指针查看细节" />;
 }
 
-// The three crops share one encoded frame and audio clock. Keep this short
-// trial independent of the source timeline and any in-progress cut edits.
-export function TrialPlayer({ source, trial, initialFrame, onDismiss }: Props) {
+export function TrialPlayer({ source, shot, trial, cloudId, initialFrame, onDismiss }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
-  const [view, setView] = useState<View>("comparison");
-  const [media, setMedia] = useState<Partial<Record<View, string>>>({});
+  const [url, setUrl] = useState("");
   const [failed, setFailed] = useState(false);
   const [muted, setMuted] = useState(false);
   const [zoom, setZoom] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [frame, setFrame] = useState(() =>
-    initialFrame >= trial.start_frame && initialFrame < trial.end_frame ? initialFrame - trial.start_frame : 0);
-  const last = trial.end_frame - trial.start_frame - 1;
-  const urls = useRef(new Set<string>());
-  const url = media[view];
-  const compare = view === "comparison";
-  const ratio = source.width / (compare ? 3 * trial.height : source.height);
-  const labels = [trial.baseline === "migan-ocr-v1" ? "V1" : "V1.1", "V2", "V3 · ProPainter"];
+  const start = source.cuts[shot-2] ?? 0;
+  const end = source.cuts[shot-1] ?? source.frame_count;
+  const last = end - start - 1;
+  const [frame, setFrame] = useState(() => initialFrame >= start && initialFrame < end ? initialFrame - start : 0);
+  const ratio = source.width / source.height;
+  const label = (trial ? "ProPainter" : "火山引擎") + " · 第 " + shot + " 镜";
 
   useEffect(() => {
     const box = dialog.current!;
-    const files = urls.current;
     box.showModal();
     panel.current?.focus();
-    return () => {
-      box.close();
-      files.forEach(file => URL.revokeObjectURL(file));
-      files.clear();
-    };
+    return () => box.close();
   }, []);
 
   useEffect(() => {
-    if (url) return;
     const controller = new AbortController();
-    clipApi.cleanTrial(source.id, source.version, view, controller.signal).then(blob => {
+    let file = "";
+    const request = cloudId ? clipApi.cleanPreview(cloudId, controller.signal)
+      : clipApi.cleanTrial(source.id, source.version, controller.signal);
+    request.then(blob => {
       if (controller.signal.aborted) return;
-      const file = URL.createObjectURL(blob);
-      urls.current.add(file);
-      setMedia(all => ({ ...all, [view]: file }));
+      file = URL.createObjectURL(blob);
+      setUrl(file);
     }).catch(() => {
       if (!controller.signal.aborted) setFailed(true);
     });
-    return () => controller.abort();
-  }, [source.id, source.version, view, attempt, url]);
+    return () => {
+      controller.abort();
+      if (file) URL.revokeObjectURL(file);
+    };
+  }, [source.id, source.version, cloudId, attempt]);
+
+  function ms(offset: number) {
+    return frameTime(source, start + offset) - frameTime(source, start);
+  }
 
   function current() {
-    return Math.min(last, Math.floor((video.current?.currentTime ?? 0) * trial.fps + 0.0001));
+    const t = (video.current?.currentTime ?? 0) * 1000 + frameTime(source, start);
+    return Math.min(last, frameAt(source, t) - start);
   }
 
   function seek(target: number) {
@@ -117,7 +113,7 @@ export function TrialPlayer({ source, trial, initialFrame, onDismiss }: Props) {
     const next = Math.max(0, Math.min(last, target));
     item.pause();
     setPlaying(false);
-    item.currentTime = (next + 0.5) / trial.fps;
+    item.currentTime = (ms(next) + ms(next + 1)) / 2000;
     setFrame(next);
   }
 
@@ -131,17 +127,8 @@ export function TrialPlayer({ source, trial, initialFrame, onDismiss }: Props) {
     }
   }
 
-  function switchTo(next: View) {
-    if (next === view) return;
-    if (playing) seek(current());
-    setPlaying(false);
-    setFailed(false);
-    setZoom(false);
-    setView(next);
-  }
-
   const unavailable = !url || failed;
-  return <dialog ref={dialog} className="clip-trial" aria-modal="true" aria-label="三版修复对比"
+  return <dialog ref={dialog} className="clip-trial" aria-modal="true" aria-label={label}
     onCancel={onDismiss} onKeyDown={e => {
       if (unavailable || e.altKey || e.metaKey || e.ctrlKey) return;
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -154,16 +141,14 @@ export function TrialPlayer({ source, trial, initialFrame, onDismiss }: Props) {
     }}>
     <div ref={panel} className="clip-trial-panel" tabIndex={-1}>
       <header>
-        <h2>第 {trial.shot} 镜</h2>
-        <div className="clip-view-switch">
-          <button type="button" aria-pressed={compare} onClick={() => switchTo("comparison")}>三版局部对比</button>
-          <button type="button" aria-pressed={!compare} onClick={() => switchTo("shot")}>V3 完整画面</button>
-        </div>
+        <h2>{label}</h2>
         <button type="button" className="clip-icon" aria-label="关闭试片" onClick={onDismiss}><X size={17} /></button>
       </header>
       <div className="clip-trial-stage">
         {failed ? <button type="button" className="clip-link" onClick={() => {
-          setMedia(all => ({ ...all, [view]: undefined }));
+          setUrl("");
+          setZoom(false);
+          setPlaying(false);
           setFailed(false);
           setAttempt(n => n + 1);
         }}>试片加载失败，点击重试</button> : !url ? <LoaderCircle className="animate-spin" aria-label="正在加载试片" /> :
@@ -172,9 +157,7 @@ export function TrialPlayer({ source, trial, initialFrame, onDismiss }: Props) {
             <video ref={video} key={url} src={url} playsInline muted={muted} onError={() => setFailed(true)}
               onLoadedMetadata={() => seek(frame)} onTimeUpdate={() => { if (playing) setFrame(current()); }}
               onPlay={() => setPlaying(true)} onEnded={() => { setPlaying(false); setFrame(last); }} />
-            {compare && zoom && video.current && <DetailZoom video={video.current} />}
-            {compare && labels.map((label, index) =>
-              <span key={label} style={{ top: `calc(${index*100/3}% + 7px)` }}>{label}</span>)}
+            {zoom && video.current && <DetailZoom video={video.current} />}
           </button>}
       </div>
       <footer>
@@ -188,22 +171,22 @@ export function TrialPlayer({ source, trial, initialFrame, onDismiss }: Props) {
             onClick={() => seek((playing ? current() : frame)-1)}><SkipBack size={14} /></button>
           <button type="button" className="clip-icon" aria-label="试片下一帧" disabled={unavailable || frame === last}
             onClick={() => seek((playing ? current() : frame)+1)}><SkipForward size={14} /></button>
-          <span>{timecode(frame*1000/trial.fps)} / {timecode((last+1)*1000/trial.fps)}</span>
+          <span>{timecode(ms(frame))} / {timecode(ms(last+1))}</span>
           <span className="ml-auto" />
-          {compare && <button type="button" className="clip-trial-zoom" aria-label="同步放大细节"
+          <button type="button" className="clip-trial-zoom" aria-label="放大细节"
             title="放大两倍，移动指针查看同一位置" aria-pressed={zoom}
             disabled={unavailable || !("requestVideoFrameCallback" in HTMLVideoElement.prototype)}
-            onClick={() => setZoom(!zoom)}>2× 细节</button>}
+            onClick={() => setZoom(!zoom)}>2× 细节</button>
           <button type="button" className="clip-icon" aria-label="试片静音" onClick={() => setMuted(!muted)}>
             {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button>
           {document.fullscreenEnabled && <button type="button" className="clip-icon" aria-label="试片全屏"
             onClick={() => void (document.fullscreenElement === panel.current
               ? document.exitFullscreen() : panel.current?.requestFullscreen())?.catch(() => {})}><Maximize size={15} /></button>}
         </div>
-        <div className="clip-trial-stats">
+        {trial && <div className="clip-trial-stats">
           <span>ProPainter · {trial.input_width} × {trial.input_height}</span>
           <span>推理 {duration(trial.times.inference)}　总用时 {duration(trial.times.total)}</span>
-        </div>
+        </div>}
       </footer>
     </div>
   </dialog>;

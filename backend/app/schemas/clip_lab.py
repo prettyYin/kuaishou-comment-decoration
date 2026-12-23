@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictInt, field_validator
+from pydantic import BaseModel, Field, SecretStr, StrictInt, field_validator
 
 ClipStatus = Literal["queued", "processing", "ready", "failed"]
 
@@ -107,10 +107,14 @@ class ClipExportOut(BaseModel):
     error: str | None
 
 
-class ClipCleanVersion(BaseModel):
-    id: int
-    engine: str
-    count: int
+class VolcKeyIn(BaseModel):
+    key: SecretStr
+
+
+class VolcKeyStatus(BaseModel):
+    configured: bool
+    verified_at: str | None = None
+    seed_visible: bool | None = None
 
 
 class ClipTrialTiming(BaseModel):
@@ -120,7 +124,6 @@ class ClipTrialTiming(BaseModel):
 
 class ClipCleanTrial(BaseModel):
     engine: Literal["propainter"]
-    baseline: Literal["migan-ocr-v1", "migan-ocr-v1.1"]
     shot: int = Field(gt=0)
     start_frame: int = Field(ge=0)
     end_frame: int = Field(gt=0)
@@ -131,11 +134,21 @@ class ClipCleanTrial(BaseModel):
     times: ClipTrialTiming
 
 
-class ClipCleanOut(ClipExportOut):
-    version: int
+class ClipCloudIn(ClipExportIn):
+    consent: Literal["upload-to-mediakit"]
+    shot: StrictInt | None = Field(gt=0)
+
+
+class ClipCloudJob(ClipExportOut):
+    shot: int | None
     count: int
-    versions: list[ClipCleanVersion] = Field(default_factory=list)
-    can_upgrade: bool = False
+    resume: bool
+
+
+class ClipCleanOut(BaseModel):
+    version: int
+    configured: bool
+    jobs: list[ClipCloudJob]
     trial: ClipCleanTrial | None = None
 
 

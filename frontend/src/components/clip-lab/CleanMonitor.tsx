@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Download, LoaderCircle, WandSparkles } from "lucide-react";
+import { Download, LoaderCircle, Settings2 } from "lucide-react";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { clipApi, type CleanJob, type CleanVersion, type ClipDetail } from "@/lib/clipLab";
-import { frameTime } from "./reviewClock";
+import { clipApi, type CleanJob, type CloudJob, type ClipDetail } from "@/lib/clipLab";
+import { frameTime, timecode } from "./reviewClock";
 import { SourceFrame, SourceFrames } from "./SourceFrame";
 import { TrialPlayer } from "./TrialPlayer";
 import type { Preview } from "./usePreview";
+import { Modal } from "@/components/Modal";
+import { VolcSettings } from "./VolcSettings";
 
-const views = { original: "原片", clean: "去字幕", compare: "左右对照", versions: "新旧对比" } as const;
-type View = keyof typeof views;
+function isRunning(job: CloudJob) {
+  return job.status === "queued" || job.status === "processing";
+}
 
 function useCleanJob(source: ClipDetail) {
-  const [job, setJob] = useState<CleanJob | null>();
+  const [job, setJob] = useState<CleanJob>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState(false);
@@ -28,12 +31,12 @@ function useCleanJob(source: ClipDetail) {
       try {
         const result = await clipApi.cleanStatus(id, controller.signal);
         if (controller.signal.aborted) return;
-        if (result && result.version !== version) {
+        if (result.version !== version) {
           setError("切点已更新，请刷新");
           return;
         }
         setJob(result);
-        if (result?.status === "queued" || result?.status === "processing") {
+        if (result.jobs.some(isRunning)) {
           timer = window.setTimeout(poll, 2500);
         }
       } catch {
@@ -48,10 +51,11 @@ function useCleanJob(source: ClipDetail) {
   }, [id, version, clean_enabled, attempt]);
 
   const retry = () => setAttempt(n => n + 1);
-  async function start() {
+  async function start(shot: number | null) {
     setPending(true);
     try {
-      await clipApi.startClean(id, version);
+      const next = await clipApi.startClean(id, version, shot);
+      setJob(prev => prev && ({ ...prev, jobs: [next, ...prev.jobs.filter(j => j.id !== next.id)] }));
       retry();
     } catch (e) {
       setError(e instanceof Error ? e.message : "去字幕提交失败");
@@ -59,20 +63,10 @@ function useCleanJob(source: ClipDetail) {
       setPending(false);
     }
   }
-  return { job: job && job.version !== version ? undefined : job, pending, error, retry, start };
+  return { job: job?.version === version ? job : undefined, pending, error, retry, start };
 }
 
-function edition(item: CleanVersion) {
-  return item.engine === "temporal-migan-v2" ? "V2" : item.engine === "migan-ocr-v1.1" ? "V1.1"
-    : item.engine === "migan-ocr-v1" ? "V1" : "#" + item.id;
-}
-
-function CleanDownloads({ job, name, revision, compare }: {
-  job: CleanVersion;
-  name: string;
-  revision: number;
-  compare: boolean;
-}) {
+function CleanDownloads({ job, name }: { job: CloudJob; name: string }) {
   const [busy, setBusy] = useState(false);
   const { showToast } = useToast();
   async function download(full: boolean) {
@@ -81,7 +75,7 @@ function CleanDownloads({ job, name, revision, compare }: {
       const file = await clipApi.cleanDownload(job.id, full);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(file);
-      link.download = name.replace(/\.[^.]+$/, "") + "_去字幕_" + edition(job) + "_切点" + revision + "_" + job.id + (full ? ".mp4" : "_全部镜头.zip");
+      link.download = name.replace(/\.[^.]+$/, "") + "_火山引擎_" + (job.shot ? "第" + job.shot + "镜" : "整片") + "_" + job.id + (full ? ".mp4" : "_全部镜头.zip");
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     } catch (e) {
@@ -92,17 +86,16 @@ function CleanDownloads({ job, name, revision, compare }: {
   }
   return <div className="clip-clean-files">
     {busy ? <LoaderCircle size={13} className="animate-spin" /> : <Download size={13} />}
-    {compare && <span>{edition(job)}</span>}
-    <button type="button" onClick={() => void download(true)} disabled={busy} title={"下载 " + edition(job) + " 原分辨率去字幕成片"}>整片</button>
-    <button type="button" onClick={() => void download(false)} disabled={busy}
-      title={"下载 " + edition(job) + " 全部去字幕片段及镜头清单"}>{job.count} 镜 ZIP</button>
+    <button type="button" onClick={() => void download(true)} disabled={busy} title="下载去字幕视频">MP4</button>
+    {job.shot == null && <button type="button" onClick={() => void download(false)} disabled={busy}
+      title="下载全部去字幕片段及镜头清单">{job.count} 镜 ZIP</button>}
   </div>;
 }
 
 // Keep one audio clock and align each muted picture to that clock, even when
 // the original is hidden. A frame change never starts another media request.
 function useCleanPlayback(source: ClipDetail, preview: Preview, id: number | undefined,
-                          pane: "旧版" | "去字幕", onError: () => void) {
+                          onError: () => void) {
   const [file, setFile] = useState<{ id: number; url: string }>();
   const [loaded, setLoaded] = useState("");
   const video = useRef<HTMLVideoElement>(null);
@@ -148,7 +141,7 @@ function useCleanPlayback(source: ClipDetail, preview: Preview, id: number | und
     ready,
     picture: id && <>
       {url && <video key={url} ref={video} muted playsInline src={url}
-        aria-label={pane + "预览"} onLoadedData={() => setLoaded(url)} onError={onError} />}
+        aria-label={"火山引擎预览"} onLoadedData={() => setLoaded(url)} onError={onError} />}
       {ready && !playing &&
         <SourceFrames sourceId={id} clean><SourceFrame frame={frame} mode="overlay" /></SourceFrames>}
     </>,
@@ -163,93 +156,121 @@ interface Props {
   children: ReactNode;
 }
 
-function VersionPicker({ versions, selected, change, old }: {
-  versions: CleanVersion[];
-  selected: CleanVersion;
-  change: (id: number) => void;
-  old: boolean;
-}) {
-  if (versions.length < 2) return null;
-  return <select className="clip-version" aria-label={old ? "对比旧版" : "去字幕版本"}
-    title={old ? "切换左侧旧版，下载右侧新版" : "切换预览与下载版本"}
-    value={selected.id} onChange={event => change(Number(event.target.value))}>
-    {versions.map(item => <option key={item.id} value={item.id}>
-      {edition(item)}{versions.some(v => v.id !== item.id && v.engine === item.engine) ? " #" + item.id : ""}
-    </option>)}
-  </select>;
+function progressLabel(job: CloudJob) {
+  return job.status === "queued" ? "排队中" : "处理中 " + job.progress + "%";
 }
 
 export function CleanMonitor({ source, preview, cut, unsaved, children }: Props) {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { showToast } = useToast();
   const editable = can(PERMS.CLIP_LAB_EXPORT);
+  const admin = user?.roles?.includes("super_admin");
   const { job, pending, error, retry, start } = useCleanJob(source);
-  const versions = job?.versions ?? [];
-  const [view, setView] = useState<View>(() => {
-    const mode = new URLSearchParams(location.search).get("view");
-    return mode === "compare" || mode === "versions" ? mode : "original";
+  const [settings, setSettings] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [shot, setShot] = useState(1);
+  const [whole, setWhole] = useState(false);
+  const scope = whole ? null : shot;
+  const [showFull, setShowFull] = useState(false);
+  const [clip, setClip] = useState<number | "trial" | undefined>(() => {
+    const view = new URLSearchParams(location.search).get("view");
+    if (view === "propainter" || view === "trial") return "trial";
   });
-  const [selected, setSelected] = useState<number>();
-  const [trialOpen, setTrialOpen] = useState(() => new URLSearchParams(location.search).get("view") === "trial");
-  const [baseline, setBaseline] = useState<number>();
-  const older = versions.slice(1);
-  const mode: View = view === "versions" && !older.length ? "compare" : view;
-  const current = mode === "versions" ? versions[0] : versions.find(v => v.id === selected) ?? versions[0];
-  const prior = older.find(v => v.id === baseline) ?? older[0];
+  const jobs = job?.jobs ?? [];
+  const running = jobs.find(isRunning);
+  const full = jobs.find(j => j.shot == null && j.status === "ready");
+  const single = jobs.find(j => j.id === clip && j.status === "ready");
+  const current = jobs.find(j => j.shot === scope);
+  const hasReady = jobs.some(j => j.status === "ready");
+  const startMs = scope ? frameTime(source, source.cuts[scope-2] ?? 0) : 0;
+  const endMs = scope ? frameTime(source, source.cuts[scope-1] ?? source.frame_count) : source.duration_ms;
   const failed = useCallback(() => {
-    setView("original");
-    showToast("去字幕预览加载失败，请重试", "error");
+    setShowFull(false);
+    showToast("火山引擎预览加载失败，请重试", "error");
   }, [showToast]);
-  const right = useCleanPlayback(source, preview, mode !== "original" ? current?.id : undefined, "去字幕", failed);
-  const left = useCleanPlayback(source, preview, mode === "versions" ? prior?.id : undefined, "旧版", failed);
-  const loading = !!current && mode !== "original" && (!right.ready || (mode === "versions" && !left.ready));
-  const active = current && !loading && cut == null ? mode : "original";
-  const running = pending || job?.status === "queued" || job?.status === "processing";
+  const output = useCleanPlayback(source, preview, showFull ? full?.id : undefined, failed);
+  const active = showFull && output.ready && cut == null;
+  function openSettings() {
+    preview.pause();
+    setCloudOpen(false);
+    setSettings(true);
+  }
+  function openCloud() {
+    if (admin && job && !job.configured && !jobs.length) return openSettings();
+    preview.pause();
+    setShot(source.cuts.filter(n => n <= preview.frame).length + 1);
+    setWhole(false);
+    setCloudOpen(true);
+    retry();
+  }
+  function watch(item: CloudJob) {
+    setCloudOpen(false);
+    if (item.shot) setClip(item.id);
+    else setShowFull(true);
+  }
   return <>
-    {trialOpen && job?.trial && <TrialPlayer source={source} trial={job.trial} initialFrame={preview.frame}
-      onDismiss={() => setTrialOpen(false)} />}
-    {source.clean_enabled && cut == null && (editable || job || error) &&
-      <div className="clip-clean-bar">
-        {current && <>
-          <div className="clip-view-switch" role="group" aria-label="预览画面">
-            {(Object.keys(views) as View[]).map(key =>
-              (key !== "versions" || !!prior) && <button key={key} type="button"
-                aria-pressed={mode === key} onClick={() => setView(key)}>
-                {loading && key === mode && <LoaderCircle size={12} className="animate-spin" />}{views[key]}
-              </button>)}
-            {job?.trial && <button type="button" className="clip-trial-entry" aria-haspopup="dialog"
-              title={`第 ${job.trial.shot} 镜 · V1 / V2 / ProPainter`}
-              onClick={() => { preview.pause(); setTrialOpen(true); }}>三版对比</button>}
+    {settings && <VolcSettings onClose={() => { setSettings(false); retry(); }} />}
+    {clip === "trial" && job?.trial && <TrialPlayer source={source} trial={job.trial} shot={job.trial.shot}
+      initialFrame={preview.frame} onDismiss={() => setClip(undefined)} />}
+    {single?.shot && <TrialPlayer source={source} shot={single.shot} cloudId={single.id}
+      initialFrame={preview.frame} onDismiss={() => setClip(undefined)} />}
+    {cloudOpen && job && <Modal open onClose={() => setCloudOpen(false)}
+      title="火山引擎去字幕" subtitle="AI MediaKit · 字幕擦除精细化版">
+      <div className="space-y-4 text-sm">
+        <p className="truncate font-medium" title={source.original_name}>{source.original_name}</p>
+        {editable && <>
+          <div className="flex gap-2" role="group" aria-label="处理范围">
+            {[shot, null].map(n => <button key={n ?? "full"} type="button" aria-pressed={scope === n}
+              className={"flex-1 rounded-xl p-3 " + (scope === n ? "theme-btn-primary" : "theme-btn-secondary")}
+              disabled={pending} onClick={() => setWhole(n == null)}>
+              {n ? "当前第 " + n + " 镜" : "整片"}</button>)}
           </div>
-          {mode === "versions" && prior
-            ? <VersionPicker versions={older} selected={prior} change={setBaseline} old />
-            : <VersionPicker versions={versions} selected={current} change={id => {
-              setSelected(id);
-              if (mode === "original") setView("clean");
-            }} old={false} />}
-          {editable && !unsaved && <CleanDownloads job={current} name={source.original_name}
-            revision={source.version} compare={mode === "versions"} />}
+          <p className="text-xs theme-text-muted leading-5">
+            {timecode(startMs)} – {timecode(endMs)}　共 {((endMs-startMs)/1000).toFixed(2)} 秒。
+            仅上传所选范围的静音视频，原声留在本机，完成后合回。检测画面高度 50% 至 92% 的字幕，保留底部 8%。
+          </p>
+          {unsaved ? <p>请先保存切点，再提交去字幕任务。</p> : !job.configured
+            ? <p>{admin ? <button type="button" className="theme-text-accent underline" onClick={openSettings}>
+              配置 AI MediaKit 密钥</button> : "请联系管理员配置 AI MediaKit 密钥。"}</p>
+            : (!current || current.status === "failed") && <div className="flex flex-wrap items-center gap-2 justify-between">
+              <span className="text-xs theme-text-muted">{current?.resume ? "继续查询已提交的任务。" : "云端处理按火山引擎规则计费。"}</span>
+              <button type="button" disabled={pending || !!error} className="theme-btn-primary px-4 py-2 rounded-xl disabled:opacity-50"
+                onClick={() => void start(scope)}>{pending ? "提交中…" : current?.resume ? "继续查询" : "确认上传并去字幕"}</button>
+            </div>}
         </>}
-        {error ? <button type="button" className="clip-link" onClick={retry}>{error} · 重试</button>
-          : running ? <span role="status" className="inline-flex items-center gap-2">
-              <LoaderCircle size={14} className="animate-spin" />
-              {pending ? "正在提交" : job?.status === "queued" ? "去字幕排队中" : "正在去字幕 " + job?.progress + "%"}
-            </span> : (job?.status !== "ready" || job.can_upgrade) && <>
-              {job?.error && <span role="alert">{job.error}</span>}
-              {editable && <button type="button" className="clip-link" disabled={unsaved || job === undefined} onClick={start}>
-                <WandSparkles size={14} />{job?.status === "failed" ? "重试去字幕" : current ? "生成新版" : "自动去字幕"}
-              </button>}
-            </>}
-      </div>}
-    <button type="button" className="clip-screen" data-view={active} onClick={() => preview.toggle(cut)}
+        {error && <button className="text-rose-500" type="button" onClick={retry}>{error} · 重试</button>}
+        {!!jobs.length && <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">
+          {jobs.map(item => <div key={item.id} className="flex items-center gap-3 py-1 flex-wrap">
+            <span className="mr-auto">{item.shot ? "第 " + item.shot + " 镜" : "整片"}</span>
+            {item.status === "ready" ? <>
+              <button type="button" className="theme-text-accent" onClick={() => watch(item)}>预览</button>
+              {editable && <CleanDownloads job={item} name={source.original_name} />}
+            </> : item.status === "failed"
+              ? <span className="text-rose-500 text-xs">{item.error || "处理失败"}</span>
+              : <span className="text-xs" role="status">{progressLabel(item)}</span>}
+          </div>)}
+        </div>}
+      </div>
+    </Modal>}
+    {source.clean_enabled && cut == null && <div className="clip-clean-bar">
+      <div className="clip-view-switch" role="group" aria-label="预览画面">
+        <button type="button" aria-pressed={!showFull} onClick={() => setShowFull(false)}>原片</button>
+        <button type="button" aria-haspopup="dialog" disabled={!job?.trial}
+          title={job?.trial ? "查看本机第 " + job.trial.shot + " 镜试片" : "当前切点版本暂无本机试片"}
+          onClick={() => { preview.pause(); setClip("trial"); }}>ProPainter{job?.trial && " · 第 " + job.trial.shot + " 镜"}</button>
+        <button type="button" aria-pressed={showFull} aria-haspopup="dialog" onClick={openCloud}
+          disabled={!job || (!editable && !jobs.length && !admin)}>
+          {((showFull && !output.ready) || running) && <LoaderCircle size={12} className="animate-spin" />}
+          火山引擎{running ? " · " + progressLabel(running) : hasReady ? " · 已完成" : ""}</button>
+      </div>
+      {error && <button type="button" className="clip-link" onClick={retry}>{error} · 重试</button>}
+      {admin && <button type="button" className="clip-link" onClick={openSettings} aria-label="去字幕配置" title="去字幕配置">
+        <Settings2 size={15} />{!job?.configured && "配置"}</button>}
+    </div>}
+    <button type="button" className="clip-screen" data-view={active ? "clean" : "original"} onClick={() => preview.toggle(cut)}
       aria-label={preview.playing ? "暂停预览" : "播放预览"} disabled={!preview.ready}>
       <span className="clip-input-video">{children}</span>
-      <span className="clip-prior-video">{left.picture}</span>
-      <span className="clip-output-video">{right.picture}</span>
-      {(active === "compare" || active === "versions") && current && <>
-        <span className="clip-view-label">{active === "versions" && prior ? "旧版 · " + edition(prior) : "原片"}</span>
-        <span className="clip-view-label">{active === "versions" ? "新版 · " : "去字幕 · "}{edition(current)}</span>
-      </>}
+      <span className="clip-output-video">{output.picture}</span>
     </button>
   </>;
 }

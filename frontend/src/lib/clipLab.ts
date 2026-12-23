@@ -64,14 +64,14 @@ export interface ClipExport {
   progress:number
   error:string|null
 }
-export interface CleanVersion {
-  id: number;
-  engine: string;
-  count: number;
+export type VolcService = "ark" | "mediakit";
+export interface VolcKeyStatus {
+  configured: boolean;
+  verified_at: string | null;
+  seed_visible: boolean | null;
 }
 export interface CleanTrial {
   engine: "propainter";
-  baseline: "migan-ocr-v1" | "migan-ocr-v1.1";
   shot: number;
   start_frame: number;
   end_frame: number;
@@ -81,11 +81,15 @@ export interface CleanTrial {
   input_height: number;
   times: { inference: number; total: number };
 }
-export interface CleanJob extends ClipExport {
-  version: number;
+export interface CloudJob extends ClipExport {
+  shot: number | null;
   count: number;
-  versions: CleanVersion[];
-  can_upgrade: boolean;
+  resume: boolean;
+}
+export interface CleanJob {
+  version: number;
+  configured: boolean;
+  jobs: CloudJob[];
   trial: CleanTrial | null;
 }
 export type GroupCategory = "person" | "celebrity" | "creator" | "exclude";
@@ -160,12 +164,17 @@ export const clipApi = {
       version, start_frame: group.start_frame, end_frame: group.end_frame, category, person,
     }),
   preview: (id: number, signal?: AbortSignal) => binary(`${source(id)}/preview`, signal),
+  volcStatus: (service: VolcService) => api.get<VolcKeyStatus>(`${path}/volcengine/keys/${service}`),
+  volcVerify: (service: VolcService, key?: string) =>
+    api.put<VolcKeyStatus>(`${path}/volcengine/keys/${service}`, key ? { key } : null),
+  volcClear: (service: VolcService) => api.delete<VolcKeyStatus>(`${path}/volcengine/keys/${service}`),
   cleanStatus: (id: number, signal: AbortSignal) =>
-    apiRequest<CleanJob | null>(source(id) + "/clean", { signal }),
-  startClean: (id: number, version: number) => api.post<CleanJob>(source(id) + "/clean", { version }),
+    apiRequest<CleanJob>(source(id) + "/clean", { signal }),
+  startClean: (id: number, version: number, shot: number | null) =>
+    api.post<CloudJob>(source(id) + "/clean", { version, shot, consent: "upload-to-mediakit" }),
   cleanPreview: (job: number, signal: AbortSignal) => binary(`${path}/clean/${job}/preview`, signal),
-  cleanTrial: (id: number, version: number, view: "comparison" | "shot", signal: AbortSignal) =>
-    binary(`${source(id)}/clean/trial/${version}/${view}`, signal),
+  cleanTrial: (id: number, version: number, signal: AbortSignal) =>
+    binary(`${source(id)}/clean/trial/${version}/shot`, signal),
   cleanFrame: (job: number, n: number, signal?: AbortSignal) => binary(`${path}/clean/${job}/frames/${n}`, signal),
   cleanDownload: (job: number, full: boolean) => binary(`${path}/clean/${job}/download?full=${full}`),
   cover: (id: number, signal?: AbortSignal) => binary(`${source(id)}/cover`, signal),

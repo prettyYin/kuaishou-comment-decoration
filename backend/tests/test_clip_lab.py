@@ -479,48 +479,133 @@ def test_real_video_import_correct_reopen_and_export(client, super_admin_headers
             assert min(raw[pos::64 * 96 * 3]) > 220
 
 
-def test_clean_auto_retry_scope_and_version(client, super_admin_headers, product, fake_engine,
-                                            monkeypatch, db_session, operator_headers):
-    from app.services import clip_clean
+@pytest.fixture()
+def mock_volc(monkeypatch):
+    from app.services import clip_volcengine as volc
+
+    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+    calls = []
+
+    def remote(key, url, body=None):
+        calls.append((key, url, body))
+        if key == "demo-ark-key" and url == volc.ARK_MODELS and body is None:
+            return {"data": [{"id": "doubao-seed-2-0-lite-260215"}]}
+        if key == "demo-media-key" and url == volc.MEDIA + "/tools-sync/request-media-upload-url" and body == {}:
+            return {"success": True, "result": {"file_id": "test", "method": "PUT",
+                                                "upload_url": "https://test.volcvod.com/signed"}}
+        raise volc.CloudError("密钥无效")
+
+    monkeypatch.setattr(volc, "_call", remote)
+    monkeypatch.setattr(volc, "transfer", lambda *_a, **_kw: pytest.fail("No media during setup"))
+    return calls
+
+
+def test_cloud_credentials_stay_on_official_api_and_errors_hide_secrets(monkeypatch, tmp_path):
+    from app.services import clip_volcengine as volc
+
+    def reply(request):
+        assert str(request.url) == volc.ARK_MODELS
+        assert request.headers["authorization"] == "Bearer demo-ark-key"
+        return volc.httpx.Response(403, json={"message": "rejected demo-ark-key"})
+
+    client = volc.httpx.Client(transport=volc.httpx.MockTransport(reply))
+    monkeypatch.setattr(volc.httpx, "Client", lambda **kwargs: client)
+    with pytest.raises(volc.CloudError, match="密钥无效") as err:
+        volc._call("demo-ark-key", volc.ARK_MODELS)
+    assert "demo-ark-key" not in str(err.value)
+    for invalid in ("http://upload.volcvod.com", "https://volcvod.com.example.org", "https://example.org"):
+        with pytest.raises(volc.CloudError, match="媒体域名") as err:
+            volc.transfer(invalid + "/video?sign=demo-private-url", tmp_path / "file")
+        assert "demo-private-url" not in str(err.value)
+
+
+def test_volc_credentials_are_separate_private_and_replace_on_success(
+    client, super_admin_headers, operator_headers, db_session, mock_volc,
+):
+    from app.services import clip_volcengine as volc
 
     h = super_admin_headers
-    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+    ark = BASE + "/volcengine/keys/ark"
+    media = BASE + "/volcengine/keys/mediakit"
+    for method in ("GET", "PUT", "DELETE"):
+        assert client.request(method, ark, headers=operator_headers).status_code == 403
+    assert not client.get(ark, headers=h).json()["configured"]
+    saved = client.put(ark, headers=h, json={"key": "demo-ark-key"})
+    assert saved.json()["seed_visible"] and "demo-ark-key" not in saved.text
+    assert not client.get(media, headers=h).json()["configured"]
+    record = volc.get_credential_record(db_session, volc.PROVIDERS["ark"])
+    assert "demo-ark-key" not in str(record.encrypted_payload) and "key" not in record.meta
+    assert client.put(media, headers=h).status_code == 400
+    assert len(mock_volc) == 1
+    assert client.put(media, headers=h, json={"key": "demo-media-key"}).json()["configured"]
+    invalid = client.put(media, headers=h, json={"key": "bad-replacement"})
+    assert invalid.status_code == 400 and "bad-replacement" not in invalid.text
+    assert client.put(media, headers=h).json()["configured"]
+    assert mock_volc[-1][0] == "demo-media-key" and len(mock_volc) == 4
+    assert not client.delete(media, headers=h).json()["configured"]
+    assert not client.get(media, headers=h).json()["configured"]
+    assert client.get(ark, headers=h).json()["configured"]
+    assert client.put(media, headers=h, json={"key": "demo-media-key"}).json()["configured"]
+
+
+def test_cloud_consent_scope_recovery_and_download(client, super_admin_headers, product, fake_engine,
+                                                   monkeypatch, db_session, operator_headers, mock_volc):
+    from app.services import clip_volcengine as volc
+
+    h = super_admin_headers
     sid = upload(client, h, product)["source_id"]
     url = f"{BASE}/sources/{sid}"
     assert clip_worker.process_one()
     assert client.get(url, headers=h).json()["clean_enabled"]
     status = url + "/clean"
+    body = {"version": 1, "shot": None, "consent": "upload-to-mediakit"}
 
-    def start(version=1):
-        return client.post(status, headers=h, json={"version": version})
+    def start(**options):
+        return client.post(status, headers=h, json={**body, **options})
 
-    pending = client.get(status, headers=h).json()
-    assert pending["status"] == "queued"
+    assert not clip_worker.process_one()
+    assert client.get(status, headers=h).json() == {"version": 1, "configured": False, "jobs": [], "trial": None}
+    assert start().status_code == 409
+    assert client.put(BASE + "/volcengine/keys/mediakit", headers=h, json={"key": "demo-media-key"}).status_code == 200
+    assert client.post(status, headers=h, json={"version": 1}).status_code == 422
+    assert start(consent="no").status_code == 422 and start(shot=0).status_code == 422
+    assert start(shot=5).status_code == 400
+    pending = start().json()
+    assert pending["status"] == "queued" and pending["shot"] is None
     assert start().json() == pending
     assert client.get(f"{BASE}/clean/{pending['id']}/preview", headers=h).status_code == 409
 
-    def fail(*args):
-        raise RuntimeError("请检查去字幕环境")
-
-    monkeypatch.setattr(clip_clean, "generate", fail)
-    assert clip_worker.process_one()
-    assert client.get(status, headers=h).json()["error"] == "请检查去字幕环境"
-    new = start().json()
-    assert new["id"] != pending["id"]
-
-    def generate(source, revision, progress):
+    def generate(source, revision, request, progress, checkpoint):
         assert source.id == sid and revision.version == 1
+        if request["shot"] is None and "task_id" not in request:
+            checkpoint({**request, "task_id": "remote"})
+            raise volc.CloudError("连接中断")
+        if request["shot"] is None:
+            assert request["task_id"] == "remote"
         progress(55)
-        folder = media_path("Clean/fixture")
+        root = "Clean/fixture-" + str(request["shot"])
+        folder = media_path(root)
         folder.mkdir(parents=True)
         for name in ("clean.mp4", "preview.mp4", "clips.zip"):
             (folder / name).write_bytes(name.encode())
-        return {"root": "Clean/fixture", "count": len(revision.cuts) + 1, "engine": clip_clean.ENGINE}
+        return {"root": root, "count": 1 if request["shot"] else 4, "shot": request["shot"], "engine": volc.ENGINE}
 
-    monkeypatch.setattr(clip_clean, "generate", generate)
+    monkeypatch.setattr(volc, "process", generate)
+    assert clip_worker.process_one()
+    failed = client.get(status, headers=h).json()["jobs"][0]
+    assert failed["resume"] and failed["error"] == "连接中断" and "token" not in failed
+    assert start().json()["id"] == pending["id"]
     assert clip_worker.process_one()
     done = start().json()
-    assert done["id"] == new["id"] and done["status"] == "ready" and done["count"] == 4
+    assert done["id"] == pending["id"] and done["status"] == "ready" and done["count"] == 4
+    single = start(shot=3).json()
+    assert single["id"] != done["id"] and single["shot"] == 3
+    assert clip_worker.process_one()
+    single_url = f"{BASE}/clean/{single['id']}"
+    assert client.get(single_url + "/preview", headers=h).content == b"clean.mp4"
+    assert client.get(single_url + "/download?full=true", headers=h).content == b"clean.mp4"
+    assert client.get(single_url + "/download", headers=h).status_code == 404
+    assert client.get(single_url + "/frames/0", headers=h).status_code == 404
     path = f"{BASE}/clean/{done['id']}"
     assert client.get(path + "/download", headers=h).content == b"clips.zip"
     assert client.get(path + "/download?full=true", headers=h).content == b"clean.mp4"
@@ -538,67 +623,30 @@ def test_clean_auto_retry_scope_and_version(client, super_admin_headers, product
     db_session.commit()
     assert client.get(path + "/preview", headers=operator_headers).status_code == 200
     assert client.get(path + "/download", headers=operator_headers).status_code == 403
-    assert client.post(status, headers=operator_headers, json={"version": 1}).status_code == 403
+    assert client.post(status, headers=operator_headers, json=body).status_code == 403
     assert client.patch(url + "/cuts", headers=h,
                         json={"version": 1, "cuts": [9, 10], "confirm": False}).status_code == 200
-    assert client.get(status, headers=h).json() is None
+    assert not client.get(status, headers=h).json()["jobs"]
     assert start().status_code == 409
-    assert start(2).json()["id"] != done["id"]
+    assert start(version=2).json()["id"] != done["id"]
     assert client.get(path + "/download", headers=h).content == b"clips.zip"
     monkeypatch.setattr(settings, "CLIP_CLEAN", False)
     assert client.get(path + "/preview", headers=h).status_code == 404
 
 
-def test_clean_upgrade_keeps_archives_and_previous_playback(
-    client, super_admin_headers, product, fake_engine, monkeypatch,
-):
-    from app.services import clip_clean
-
-    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+def test_archived_clean_job_hidden(client, super_admin_headers, product, fake_engine, db_session, mock_volc):
     h = super_admin_headers
     sid = upload(client, h, product)["source_id"]
-    url = f"{BASE}/sources/{sid}/clean"
     assert clip_worker.process_one()
-
-    def generate(*_):
-        key = "Clean/" + clip_clean.ENGINE
-        path = media_path(key)
-        path.mkdir(parents=True)
-        for name in ["preview.mp4", "clean.mp4", "clips.zip"]:
-            (path / name).write_bytes(clip_clean.ENGINE.encode())
-        return {"engine": clip_clean.ENGINE, "root": key, "count": 4}
-
-    def post():
-        return client.post(url, headers=h, json={"version": 1}).json()
-
-    monkeypatch.setattr(clip_clean, "generate", generate)
-    current = clip_clean.ENGINE
-    with monkeypatch.context() as ctx:
-        ctx.setattr(clip_clean, "ENGINE", "migan-ocr-v1")
-        assert clip_worker.process_one()
-    legacy = client.get(url, headers=h).json()
-    assert legacy["can_upgrade"] and len(legacy["versions"]) == 1
-    started = post()
-    assert started["id"] != legacy["id"] and started["versions"] == legacy["versions"]
-    assert post() == started
-
-    def fail(*_):
-        raise RuntimeError("失败")
-
-    with monkeypatch.context() as ctx:
-        ctx.setattr(clip_clean, "generate", fail)
-        assert clip_worker.process_one()
-    failed = client.get(url, headers=h).json()
-    assert failed["status"] == "failed" and failed["versions"] == legacy["versions"]
-    retry = post()
-    assert clip_worker.process_one()
-    ready = post()
-    assert ready["id"] == retry["id"] and not ready["can_upgrade"]
-    assert [v["engine"] for v in ready["versions"]] == [current, "migan-ocr-v1"]
-    for item in ready["versions"]:
-        assert "root" not in item
-        for action in ("preview", "download", "download?full=true"):
-            assert client.get(f"{BASE}/clean/{item['id']}/{action}", headers=h).content == item["engine"].encode()
+    revision = db_session.scalar(select(ClipRevision).where(ClipRevision.source_id == sid))
+    old = ClipJob(source_id=sid, kind="clean", revision_id=revision.id, created_by=revision.created_by,
+                  status="ready", result={"engine": "temporal-migan-v2", "root": "Clean/archive"})
+    db_session.add(old)
+    db_session.commit()
+    assert not client.get(f"{BASE}/sources/{sid}/clean", headers=h).json()["jobs"]
+    for endpoint in ("preview", "frames/0", "download"):
+        assert client.get(f"{BASE}/clean/{old.id}/{endpoint}", headers=h).status_code == 404
+    assert db_session.get(ClipJob, old.id).status == "ready"
 
 
 def test_clean_trial_bound_to_source_and_revision(client, super_admin_headers, product, fake_engine,
@@ -620,24 +668,24 @@ def test_clean_trial_bound_to_source_and_revision(client, super_admin_headers, p
     metadata.write_text(json.dumps(report))
     (folder / "comparison.mp4").write_bytes(b"three")
     assert client.get(status, headers=h).json()["trial"] is None
-    assert client.get(trial + "/comparison", headers=h).status_code == 404
+    assert client.get(trial + "/shot", headers=h).status_code == 404
     (folder / "shot.mp4").write_bytes(b"one")
     body = client.get(status, headers=h).json()
     assert body["trial"]["shot"] == 4 and body["trial"]["times"]["inference"] == 20
     assert "prior_dirs" not in body["trial"] and "source_sha256" not in body["trial"]
-    assert body["status"] == "queued" and not body["versions"]
+    assert not body["jobs"] and "baseline" not in body["trial"]
     assert client.get(trial + "/shot", headers=h).content == b"one"
-    assert client.get(trial + "/comparison", headers=h).content == b"three"
-    assert client.get(trial + "/report", headers=h).status_code == 422
+    assert client.get(trial + "/comparison", headers=h).status_code == 404
+    assert client.get(trial + "/report", headers=h).status_code == 404
     assert client.get(status + "/trial/2/shot", headers=h).status_code == 404
     assert client.get(trial + "/shot").status_code in (401, 403)
     for change in ({"start_frame": 23}, {"shot": 1}, {"source_sha256": "other"}, {"version": 2}):
         metadata.write_text(json.dumps({**report, **change}))
         assert client.get(status, headers=h).json()["trial"] is None
-        assert client.get(trial + "/comparison", headers=h).status_code == 404
+        assert client.get(trial + "/shot", headers=h).status_code == 404
     metadata.write_text("incomplete")
     assert client.get(status, headers=h).json()["trial"] is None
     metadata.write_text(json.dumps(report))
     monkeypatch.setattr(settings, "CLIP_LAB_DEV", False)
-    assert client.get(trial + "/comparison", headers=h).status_code == 404
+    assert client.get(trial + "/shot", headers=h).status_code == 404
     assert client.get(status, headers=h).json()["trial"] is None

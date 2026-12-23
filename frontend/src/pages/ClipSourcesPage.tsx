@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ChevronLeft, ChevronRight, Clapperboard, Film, Play, RefreshCw, Scissors, Search,
-  SlidersHorizontal, Upload, X,
+  Settings2, SlidersHorizontal, Upload, X,
 } from "lucide-react";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useClipUploads } from "@/components/ClipUploadQueue";
 import { formatBytes, ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
 import { Modal } from "@/components/Modal";
+import { VolcSettings } from "@/components/clip-lab/VolcSettings";
 import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { clipApi, type ClipFilters, type ClipSource } from "@/lib/clipLab";
@@ -58,6 +59,8 @@ export function ClipSourcesPage() {
   const { batch, busy } = useClipUploads();
   const allowImport = can(PERMS.CLIP_LAB_IMPORT);
   const developer = user?.clip_lab_dev;
+  const canConfigure = user?.roles?.includes("super_admin") && developer;
+  const [settings, setSettings] = useState(() => new URLSearchParams(location.search).get("settings") === "volcengine");
   const [tree, setTree] = useState<BrandTreeItem[]>([]);
   const [files, setFiles] = useState<File[] | null>(null);
   const [preview, setPreview] = useState<ClipSource | null>(null);
@@ -124,9 +127,14 @@ export function ClipSourcesPage() {
         </h1>
         <p className="mt-1.5 text-sm theme-text-muted">导入成片后自动检测镜头{developer ? "，完成后可逐帧校对和试导出。" : "，完成后可预览视频。"}</p>
       </div>
-      {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-5 h-10 disabled:opacity-50"
+      <div className="flex items-center flex-wrap gap-2">
+        {canConfigure && <button type="button" className={action} onClick={() => setSettings(true)}>
+          <Settings2 size={16} />去字幕配置</button>}
+        {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-5 h-10 disabled:opacity-50"
         onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "批量导入"}</button>}
+      </div>
     </header>
+    {canConfigure && settings && <VolcSettings onClose={() => setSettings(false)} />}
 
     <ImportProgress onFilter={id => setFilter({ ...reset, batch: id })} />
     <BrandSpuFilterBar brandId={filter.brand} spuId={filter.spu} onTreeLoaded={setTree}

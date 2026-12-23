@@ -84,8 +84,8 @@ def _claim() -> tuple[int, int] | None:
     )
     with database.SessionLocal() as db:
         row = db.execute(
-            select(ClipJob.id, ClipJob.attempt).where(available)
-            .order_by(ClipJob.kind == "clean", ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
+            select(ClipJob.id, ClipJob.attempt).where(available, ClipJob.kind != "clean")
+            .order_by(ClipJob.kind == "mediakit", ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
         ).first()
         if row is None:
             return None
@@ -185,13 +185,19 @@ def _execute(job_id: int, attempt: int) -> dict:
         revision = db.get(ClipRevision, job.revision_id) if job.revision_id else None
         db.expunge_all()
 
-    if job.kind == "clean":
-        from app.services.clip_clean import generate
+    if job.kind == "mediakit":
+        from app.services.clip_volcengine import process
 
         if (not source.work_key or source.deleted_at is not None or revision is None
                 or revision.source_id != source.id):
             raise ValueError("找不到去字幕对应的成片或切点版本")
-        return generate(source, revision, progress)
+
+        def checkpoint(data: dict) -> None:
+            with database.SessionLocal.begin() as db:
+                if not db.execute(_owned(job_id, attempt).values(result=data)).rowcount:
+                    raise RuntimeError("任务已由其他进程接管")
+
+        return process(source, revision, job.result, progress, checkpoint)
 
     if job.kind == "script":
         from app.services.clip_script import analyze as transcribe
@@ -253,9 +259,7 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             _auto_group(db, source, revision)
             if settings.CLIP_SCRIPTS:
                 db.add(ClipJob(source_id=source.id, kind="script", created_by=job.created_by))
-            if settings.CLIP_CLEAN:
-                db.add(ClipJob(source_id=source.id, kind="clean", revision_id=revision.id,
-                               created_by=job.created_by))
+            # Uploads to MediaKit require an explicit request for a specific scope.
         else:
             job.result = result
         db.commit()

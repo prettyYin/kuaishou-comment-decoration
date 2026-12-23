@@ -151,7 +151,7 @@ def _verify(path, count, sound):
 
 
 def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
-            version: int, cuts: list[int], progress) -> dict:
+            version: int, cuts: list[int], progress, *, engine: str = ENGINE) -> dict:
     """Split at forced IDRs losslessly. Keep even a single-frame shot."""
     info = _load_index(work)
     pts = info["frame_pts"] + [info["end_pts"]]
@@ -200,7 +200,7 @@ def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
             })
             progress(90 + n*8//(len(cuts)+1))
     manifest = {
-        "original_name": name, "source_id": source_id, "version": version, "engine": ENGINE,
+        "original_name": name, "source_id": source_id, "version": version, "engine": engine,
         "range_convention": "[start_frame, end_frame)", "frame_origin": 0,
         "has_audio": info["has_audio"], "cuts": cuts, "segments": segments,
     }
@@ -211,7 +211,7 @@ def package(source: Path, work: Path, dest: Path, source_id: int, name: str,
         for segment in segments:
             archive.write(clips / segment["file"], segment["file"])
     silent.unlink()
-    return {"engine": ENGINE, "count": len(segments)}
+    return {"engine": engine, "count": len(segments)}
 
 
 def generate(source, revision, progress):

@@ -300,3 +300,60 @@ def test_local_clean_renderer_vfr(ffmpeg, tmp_path):
     frame = np.frombuffer(pixels, np.uint8).reshape(432, 240)
     assert frame[316:324, 80:160].mean() < 220
     assert abs(frame[0:20].mean() - 128) < 5
+
+
+@pytest.mark.parametrize("shot", [2, None])
+def test_mediakit_local_round_trip(ffmpeg, tmp_path, monkeypatch, shot):
+    """Only the HTTP boundary is simulated. Encode, timestamps, audio and ZIP are real."""
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+    from app.config import settings
+    from app.services import clip_volcengine as volc
+
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setattr(settings, "CLIP_CLEAN", True)
+    colors = [0]*36 + [1]*48 + [2]*96
+    source = _source(ffmpeg, tmp_path, colors, audio=True)
+    engine.analyze(source, tmp_path / "index")
+    model = SimpleNamespace(id=1, original_name=source.name, storage_key=source.name, work_key="index")
+    rev = SimpleNamespace(version=1, cuts=[36, 84])
+    monkeypatch.setattr(volc, "_key", lambda db, name: "test" if name == "mediakit" else None)
+    expected = colors[36:84] if shot else colors
+    checkpoints, files = [], []
+
+    def call(key, url, body=None):
+        assert key == "test"
+        if url.endswith("/request-media-upload-url"):
+            return {"success": True, "result": {"file_id": "mediakit://file", "method": "PUT",
+                    "upload_url": "https://upload.volcvod.com/fixture", "upload_headers": []}}
+        if url.endswith("/erase-video-subtitle-pro"):
+            assert body["client_token"] == "token" and body["video_url"] == "mediakit://file"
+            assert body["mode"] == "Subtitle"
+            return {"task_id": "task"}
+        assert url == volc.MEDIA + "/tasks/task" and body is None
+        return {"status": "completed", "result": {"video_url": "https://result.volcvod.com/fixture"}}
+
+    def transfer(url, path, *, upload_headers=None):
+        if upload_headers is not None:
+            assert not engine._index(path)["has_audio"]
+            assert _decoded_colors(ffmpeg, path) == expected
+            files.append(path.read_bytes())
+        else:
+            assert checkpoints[-1]["task_id"] == "task"
+            path.write_bytes(files[0])
+
+    monkeypatch.setattr(volc, "_call", call)
+    monkeypatch.setattr(volc, "transfer", transfer)
+    result = volc.process(model, rev, {"token": "token", "shot": shot}, lambda _: None, checkpoints.append)
+    target = tmp_path / result["root"]
+    assert result["shot"] == shot and len(files) == 1
+    assert _decoded_colors(ffmpeg, target / "clean.mp4") == expected
+    audio = _audio(ffmpeg, target / "clean.mp4")
+    assert abs(len(audio) - len(expected)*1600) < 1024 and audio.std() > 1000
+    if shot:
+        assert abs(np.argmax(abs(np.fft.rfft(audio[:48000]))) - 700) < 3
+    else:
+        with ZipFile(target / "clips.zip") as archive:
+            data = json.loads(archive.read("manifest.json"))
+            assert data["engine"] == volc.ENGINE and data["cuts"] == rev.cuts
+            assert len(data["segments"]) == 3

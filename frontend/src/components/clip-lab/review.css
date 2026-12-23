@@ -42,16 +42,9 @@
 .clip-screen { display: block; width: 100%; position: relative; flex: 1; min-height: 0; background-color: var(--clip-monitor-bg) }
 .clip-monitor .clip-screen:disabled { opacity: 1 }
 .clip-screen video, .clip-screen .clip-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
-.clip-input-video, .clip-output-video, .clip-prior-video { position: absolute; inset: 0 }
-.clip-screen:not([data-view="versions"]) .clip-prior-video,
+.clip-input-video, .clip-output-video { position: absolute; inset: 0 }
 .clip-screen[data-view="original"] .clip-output-video,
-.clip-screen:is([data-view="clean"],[data-view="versions"]) .clip-input-video { visibility: hidden; opacity: 0 }
-.clip-screen[data-view="compare"] .clip-input-video, .clip-prior-video { top: 19px; right: 50%; border-right: 1px solid #ffffff2e }
-.clip-screen:is([data-view="compare"],[data-view="versions"]) .clip-output-video { top: 19px; left: 50% }
-.clip-version { border: var(--clip-border); border-radius: 7px; padding: 3px 4px; cursor: pointer; color: var(--text-main); background: var(--surface) }
-.clip-version option { color: var(--text-main); background: var(--bg-primary) }
-.clip-view-label { position: absolute; top: 0; left: 0; width: 50%; font-size: 11px; line-height: 19px; color: #dadbe0 }
-.clip-view-label:last-child { left: 50% }
+.clip-screen[data-view="clean"] .clip-input-video { visibility: hidden; opacity: 0 }
 .clip-clean-bar, .clip-clean-files, .clip-view-switch, .clip-view-switch button { display: flex; align-items: center; gap: 5px }
 .clip-clean-bar { flex-wrap: wrap; justify-content: space-between; padding: 6px 10px; border-bottom: var(--clip-border); font-size: 12px; color: var(--text-secondary) }
 .clip-clean-bar [role="alert"] { color: var(--tone-rose-text) }
@@ -255,9 +248,6 @@
   .clip-neighbors button { min-width: 27px }
 }
 
-.clip-trial-entry { color: var(--accent-1) }
-.clip-clean-bar:has(.clip-trial-entry) { gap: 4px; padding-inline: 6px }
-.clip-clean-bar:has(.clip-trial-entry) .clip-view-switch button { padding-inline: 5px }
 .clip-trial {
   width: min(calc(100vw - 24px), max(510px, 57dvh)); max-width: 100vw;
   max-height: 100dvh; margin: auto; padding: 0; border: var(--clip-border);
@@ -277,20 +267,12 @@
 .clip-trial-film { position: relative; display: block; padding: 0 }
 .clip-trial-film video { display: block; width: 100%; height: 100% }
 .clip-trial-film canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair }
-.clip-trial-film:has(span)::after {
-  content: ""; position: absolute; inset: 33.333% 0; pointer-events: none; border-block: 1px solid #09090dbb;
-}
 .clip-trial-zoom { padding: 4px 7px; border-radius: 6px; color: var(--text-secondary); background: var(--surface) }
 .clip-trial-zoom[aria-pressed="true"] { color: var(--accent-1); background: var(--clip-selected) }
-.clip-trial-film span {
-  position: absolute; left: 8px; background: #0a0a10cc; font-size: 12px; line-height: 19px;
-  padding: 0 7px; border: 1px solid #ffffff26; border-radius: 5px; font-weight: 600; color: white; pointer-events: none;
-}
 .clip-trial footer { padding: 6px 14px 10px; border-top: var(--clip-border); font-variant-numeric: tabular-nums }
 .clip-trial-stats { border-top: var(--clip-border); color: var(--text-secondary); margin-top: 5px; padding-top: 9px }
 @media (max-width: 470px) {
   .clip-trial header { padding-inline: 7px }
-  .clip-trial header .clip-view-switch button { padding-inline: 5px }
   .clip-trial-stats { font-size: 11px }
   .clip-trial-controls { gap: 1px; font-size: 11px }
   .clip-trial-controls .clip-icon { width: 25px }

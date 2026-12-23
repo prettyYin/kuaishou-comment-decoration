@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     DEMO_BRAND_CODE, apply_brand_scope, assert_brand_access, assert_not_pure_viewer,
-    get_db, require_permissions,
+    get_db, is_super_admin, require_permissions,
 )
 from app.config import settings
 from app.models import (
@@ -23,10 +23,10 @@ from app.models import (
 from app.schemas.clip_lab import (
     ClipBatch, ClipCreator, ClipCutsIn, ClipDetail, ClipExportIn, ClipExportOut, ClipFilters, ClipList, ClipSourceOut,
     ClipGroupLabelIn, ClipGroupMatch, ClipGroupOut, ClipGroupsOut, ClipShotRange,
-    ClipCleanOut, ClipCleanTrial, ClipCleanVersion, ClipLineEdit, ClipScriptOut, ClipStatus,
-    ClipUploaded, ClipUploadIn, ClipUploadOut,
+    ClipCleanOut, ClipCleanTrial, ClipCloudIn, ClipCloudJob, ClipLineEdit, ClipScriptOut, ClipStatus,
+    ClipUploaded, ClipUploadIn, ClipUploadOut, VolcKeyIn, VolcKeyStatus,
 )
-from app.services.clip_clean import ENGINE as CLEAN_ENGINE
+from app.services import clip_volcengine as volc
 from app.services.clip_groups import MIN_SECONDS, reused
 from app.services.clip_actions import material_groups
 from app.services.clip_thumbnails import MANIFEST, sheet_name
@@ -533,33 +533,56 @@ def download_export(job_id: int, db: DB, user: Exporter) -> FileResponse:
                         headers=PRIVATE_MEDIA)
 
 
-def _clean_job(db: Session, source_id: int, revision: ClipRevision) -> ClipCleanOut | None:
+Service = Literal["ark", "mediakit"]
+
+
+def _require_clean() -> None:
     if not settings.CLIP_CLEAN:
         raise HTTPException(404, "未启用去字幕")
-    # A comparison always uses the same immutable shot boundaries. Keep previous
-    # renders accessible during an upgrade and after a failed attempt.
-    jobs = db.scalars(select(ClipJob).where(
-        ClipJob.source_id == source_id, ClipJob.kind == "clean", ClipJob.revision_id == revision.id,
-    ).order_by(ClipJob.id.desc())).all()
-    if not jobs:
-        return None
-    job = jobs[0]
-    result = job.result or {}
-    out = ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=result.get("count", 0))
-    for prior in jobs:
-        if prior.status != "ready":
-            continue
-        files = prior.result or {}
-        folder = media_path(files["root"]) if files.get("root") else None
-        if not folder or not all((folder / f).is_file() for f in ("clean.mp4", "preview.mp4", "clips.zip")):
-            if prior.id == job.id:
-                out.status, out.error = "failed", "去字幕文件不完整，请重新生成"
-            continue
-        out.versions.append(ClipCleanVersion(
-            id=prior.id, engine=files.get("engine", "legacy"), count=files["count"],
-        ))
-    out.can_upgrade = out.status == "ready" and not any(v.engine == CLEAN_ENGINE for v in out.versions)
-    return out
+
+
+def _key_admin(user: Reader) -> User:
+    _require_clean()
+    if not is_super_admin(user):
+        raise HTTPException(403, "仅超级管理员可以管理本机密钥")
+    return user
+
+
+KeyAdmin = Annotated[User, Depends(_key_admin)]
+
+
+@router.get("/volcengine/keys/{service}")
+def volc_key_status(service: Service, db: DB, user: KeyAdmin) -> VolcKeyStatus:
+    return VolcKeyStatus(**volc.status(db, service))
+
+
+@router.put("/volcengine/keys/{service}")
+def save_volc_key(service: Service, db: DB, user: KeyAdmin, payload: VolcKeyIn | None = None) -> VolcKeyStatus:
+    try:
+        value = payload.key.get_secret_value() if payload else None
+        return VolcKeyStatus(**volc.verify(db, service, user.id, value))
+    except volc.CloudError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.delete("/volcengine/keys/{service}")
+def clear_volc_key(service: Service, db: DB, user: KeyAdmin) -> VolcKeyStatus:
+    volc.forget(db, service, user.id)
+    return VolcKeyStatus(configured=False)
+
+
+def _cloud_jobs(db, revision, *, lock=False):
+    query = select(ClipJob).where(
+        ClipJob.source_id == revision.source_id, ClipJob.kind == "mediakit",
+        ClipJob.revision_id == revision.id,
+    ).order_by(ClipJob.id.desc())
+    return db.scalars(query.with_for_update() if lock else query).all()
+
+
+def _cloud_out(job):
+    data = job.result or {}
+    return ClipCloudJob(**_export_out(job).model_dump(), shot=data.get("shot"),
+                        count=data.get("count", 0), resume=bool(data.get("task_id")))
 
 
 def _trial_path(source: ClipSource, name: str):
@@ -580,55 +603,70 @@ def _clean_trial(source: ClipSource, revision: ClipRevision) -> ClipCleanTrial |
                 or trial.fps != info.get("fps") or trial.height > info.get("height", 0)
                 or bounds[trial.shot-1:trial.shot+1] != [trial.start_frame, trial.end_frame]):
             return None
-        for name in ("comparison.mp4", "shot.mp4"):
-            path = _trial_path(source, name)
-            if not path.is_file() or not path.stat().st_size:
-                return None
+        path = _trial_path(source, "shot.mp4")
+        if not path.is_file() or not path.stat().st_size:
+            return None
         return trial
     except (OSError, ValueError):
         return None
 
 
 @router.get("/sources/{source_id}/clean")
-def clean_status(source_id: int, db: DB, user: Reader) -> ClipCleanOut | None:
+def clean_status(source_id: int, db: DB, user: Reader) -> ClipCleanOut:
+    _require_clean()
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
-    job = _clean_job(db, source_id, revision)
-    if job:
-        job.trial = _clean_trial(source, revision)
-    return job
+    return ClipCleanOut(version=revision.version, configured=volc.status(db, "mediakit")["configured"],
+                        trial=_clean_trial(source, revision), jobs=[_cloud_out(j) for j in _cloud_jobs(db, revision)])
 
 
-@router.get("/sources/{source_id}/clean/trial/{version}/{view}")
-def clean_trial_video(source_id: int, version: int, view: Literal["comparison", "shot"],
-                      db: DB, user: Reader) -> FileResponse:
+@router.get("/sources/{source_id}/clean/trial/{version}/shot")
+def clean_trial_video(source_id: int, version: int, db: DB, user: Reader) -> FileResponse:
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
     if source.version != version or _clean_trial(source, revision) is None:
         raise HTTPException(404, "当前切点版本没有对应的试片")
-    return FileResponse(_trial_path(source, view + ".mp4"), media_type="video/mp4", headers=PRIVATE_MEDIA)
+    return FileResponse(_trial_path(source, "shot.mp4"), media_type="video/mp4", headers=PRIVATE_MEDIA)
 
 
 @router.post("/sources/{source_id}/clean")
-def start_clean(source_id: int, payload: ClipExportIn, db: DB, user: Exporter) -> ClipCleanOut:
+def start_clean(source_id: int, payload: ClipCloudIn, db: DB, user: Exporter) -> ClipCloudJob:
+    _require_clean()
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
     if source.version != payload.version:
         raise HTTPException(409, "切点版本已变更，请刷新后再生成")
-    previous = _clean_job(db, source_id, revision)
-    if previous and previous.status != "failed" and not previous.can_upgrade:
-        return previous
-    job = ClipJob(source_id=source_id, kind="clean", revision_id=revision.id, created_by=user.id)
-    db.add(job)
+    if payload.shot is not None and payload.shot > len(revision.cuts)+1:
+        raise HTTPException(400, "镜头序号超出范围")
+    if not volc.status(db, "mediakit")["configured"]:
+        raise HTTPException(409, "请先配置 AI MediaKit 密钥")
+    # A write lock also serializes SQLite, where FOR UPDATE is ignored.
+    locked = db.execute(update(ClipSource).where(
+        ClipSource.id == source_id, ClipSource.version == payload.version, ClipSource.deleted_at.is_(None),
+    ).values(version=payload.version, updated_at=ClipSource.updated_at))
+    if not locked.rowcount:
+        raise HTTPException(409, "切点版本已变更，请刷新后再生成")
+    job = next((j for j in _cloud_jobs(db, revision, lock=True)
+                if (j.result or {}).get("shot") == payload.shot), None)
+    if job is None:
+        job = ClipJob(source_id=source_id, kind="mediakit", revision_id=revision.id, created_by=user.id,
+                      result={"token": uuid4().hex, "shot": payload.shot})
+        db.add(job)
+    elif job.status == "failed":
+        # Preserve the idempotency token and the remote task ID across network failures.
+        job.status, job.progress, job.error = "queued", 0, None
     db.commit()
-    return ClipCleanOut(**_export_out(job).model_dump(), version=revision.version, count=0,
-                        versions=previous.versions if previous else [])
+    return _cloud_out(job)
 
 
-def _clean_file(db, user, job_id, name):
+def _clean_file(db, user, job_id, name, *, full_only=False):
     job = db.get(ClipJob, job_id)
-    if not settings.CLIP_CLEAN or not job or job.kind != "clean":
+    if not settings.CLIP_CLEAN or not job or job.kind != "mediakit":
         raise HTTPException(404, "去字幕任务不存在")
     source = _one(db, user, job.source_id, ready=True)[0]
     if job.status != "ready" or not job.result:
         raise HTTPException(409, "去字幕尚未完成")
+    if job.result.get("shot") is not None:
+        if full_only or name == "clips.zip":
+            raise HTTPException(404, "单镜请使用 MP4 预览或下载")
+        name = "clean.mp4"
     path = media_path(job.result["root"] + "/" + name)
     if not path.is_file():
         raise HTTPException(404, "去字幕文件不存在，请重试")
@@ -645,7 +683,7 @@ def clean_preview(job_id: int, db: DB, user: Reader) -> FileResponse:
 def clean_frame(job_id: int, n: int, db: DB, user: Reader) -> Response:
     from app.services.clip_clean import frame_jpeg
 
-    path, work = _clean_file(db, user, job_id, "clean.mp4")
+    path, work = _clean_file(db, user, job_id, "clean.mp4", full_only=True)
     db.commit()
     try:
         data = frame_jpeg(path, read_times(work), n)
