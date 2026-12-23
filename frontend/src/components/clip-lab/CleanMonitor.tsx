@@ -183,6 +183,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
   const single = jobs.find(j => j.id === clip && j.status === "ready");
   const current = jobs.find(j => j.shot === scope);
   const hasReady = jobs.some(j => j.status === "ready");
+  const blocked = current?.blocked || jobs.some(j => j.blocked && j.shot == null);
   const startMs = scope ? frameTime(source, source.cuts[scope-2] ?? 0) : 0;
   const endMs = scope ? frameTime(source, source.cuts[scope-1] ?? source.frame_count) : source.duration_ms;
   const failed = useCallback(() => {
@@ -233,6 +234,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
           {unsaved ? <p>请先保存切点，再提交去字幕任务。</p> : !job.configured
             ? <p>{admin ? <button type="button" className="theme-text-accent underline" onClick={openSettings}>
               配置 AI MediaKit 密钥</button> : "请联系管理员配置 AI MediaKit 密钥。"}</p>
+            : blocked ? <p className="text-xs theme-text-muted">原任务需要核对，已暂停提交，避免重复计费。</p>
             : (!current || current.status === "failed") && <div className="flex flex-wrap items-center gap-2 justify-between">
               <span className="text-xs theme-text-muted">{current?.resume ? "继续查询已提交的任务。"
                 : "本次擦除" + estimatedCost((endMs-startMs)/1000)}</span>
@@ -243,7 +245,7 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
         {error && <button className="text-rose-500" type="button" onClick={retry}>{error} · 重试</button>}
         {!!jobs.length && <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">
           {jobs.map(item => <div key={item.id} className="flex items-center gap-3 py-1 flex-wrap">
-            <span className="mr-auto">{item.shot ? "第 " + item.shot + " 镜" : "整片"}</span>
+            <span className="mr-auto">{item.shot ? "第 " + item.shot + " 镜" : item.blocked ? "异常任务" : "整片"}</span>
             {item.status === "ready" ? <>
               <button type="button" className="theme-text-accent" onClick={() => watch(item)}>预览</button>
               {editable && <CleanDownloads job={item} name={source.original_name} />}

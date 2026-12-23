@@ -21,7 +21,9 @@ if ($Stop) {
             Start-Sleep -Milliseconds 500
             if (-not (Test-Path -LiteralPath (Join-Path $state 'stop-request'))) { break }
         }
-        if (Test-ClipService) { throw 'Shutdown is still in progress. Check the local logs.' }
+        if ((Test-ClipService) -or (Test-Path -LiteralPath (Join-Path $state 'stop-request'))) {
+            throw 'Shutdown is still in progress. Wait for the current job to finish before restarting.'
+        }
     }
     Write-Host 'Clip lab stopped.'
     exit 0

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
+import threading
 import time
 import zipfile
 from collections.abc import Callable
@@ -26,6 +29,7 @@ from app.services.clip_thumbnails import ensure_thumbnails
 
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=45)
+SUPPORTED_JOBS = ("analyze", "export", "recommend", "script", "mediakit")
 
 
 def _auto_group(db, source: ClipSource, revision: ClipRevision) -> None:
@@ -84,7 +88,7 @@ def _claim() -> tuple[int, int] | None:
     )
     with database.SessionLocal() as db:
         row = db.execute(
-            select(ClipJob.id, ClipJob.attempt).where(available, ClipJob.kind != "clean")
+            select(ClipJob.id, ClipJob.attempt).where(available, ClipJob.kind.in_(SUPPORTED_JOBS))
             .order_by(ClipJob.kind == "mediakit", ClipJob.kind.in_(("recommend", "script")), ClipJob.id).limit(1)
         ).first()
         if row is None:
@@ -186,7 +190,7 @@ def _execute(job_id: int, attempt: int) -> dict:
         db.expunge_all()
 
     if job.kind == "mediakit":
-        from app.services.clip_volcengine import process
+        from app.services.clip_volcengine import output_directory, process
 
         if (not source.work_key or source.deleted_at is not None or revision is None
                 or revision.source_id != source.id):
@@ -197,7 +201,13 @@ def _execute(job_id: int, attempt: int) -> dict:
                 if not db.execute(_owned(job_id, attempt).values(result=data)).rowcount:
                     raise RuntimeError("任务已由其他进程接管")
 
-        return process(source, revision, job.result, progress, checkpoint)
+        output = process(source, revision, job.result, progress, checkpoint)
+        output_directory(output)
+        if output["shot"] != job.result["shot"] or output["count"] != (
+            1 if job.result["shot"] is not None else len(revision.cuts) + 1
+        ):
+            raise RuntimeError("火山引擎结果范围与原任务不一致，请核对任务记录")
+        return output
 
     if job.kind == "script":
         from app.services.clip_script import analyze as transcribe
@@ -297,24 +307,36 @@ def process_one() -> bool:
     return True
 
 
+def _watch_launcher(pipe: int, stopping: threading.Event) -> None:
+    # A Windows venv launcher can outlive its parent. EOF survives both a
+    # graceful site shutdown and a crash, unlike terminating the launcher PID.
+    try:
+        os.read(pipe, 1)
+    finally:
+        stopping.set()
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    stopping = threading.Event()
+    if "--local" in sys.argv:
+        threading.Thread(target=_watch_launcher, args=(sys.stdin.fileno(), stopping), daemon=True).start()
     cleanup_at = 0.0
     logger.info("启动本机视频处理进程")
     backfill_groups()
     backfill_scripts()
     thumbnails = _thumbnail_backlog()
-    while True:
+    while not stopping.is_set():
         try:
             if time.monotonic() >= cleanup_at:
                 with database.SessionLocal() as db:
                     purge_abandoned_uploads(db)
                 cleanup_at = time.monotonic() + 3600
             if not process_one() and not next(thumbnails, False):
-                time.sleep(0.6)
+                stopping.wait(0.6)
         except SQLAlchemyError:
             logger.exception("无法读取视频任务队列")
-            time.sleep(3)
+            stopping.wait(3)
 
 
 if __name__ == "__main__":

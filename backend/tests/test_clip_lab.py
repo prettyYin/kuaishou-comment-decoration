@@ -634,6 +634,98 @@ def test_cloud_consent_scope_recovery_and_download(client, super_admin_headers, 
     assert client.get(path + "/preview", headers=h).status_code == 404
 
 
+def test_cloud_analysis_result_never_plays_or_requeues_as_full(
+    client, super_admin_headers, product, fake_engine, db_session, mock_volc, monkeypatch,
+):
+    from app.services import clip_volcengine as volc
+
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    assert clip_worker.process_one()
+    revision = db_session.scalar(select(ClipRevision).where(ClipRevision.source_id == sid))
+    assert client.put(BASE + "/volcengine/keys/mediakit", headers=h, json={"key": "demo-media-key"}).is_success
+    job = ClipJob(source_id=sid, kind="mediakit", revision_id=revision.id, created_by=revision.created_by,
+                  status="ready", progress=100, result={"work_key": "FrameIndexes/wrong", "info": {}})
+    db_session.add(job)
+    db_session.commit()
+    url = f"{BASE}/sources/{sid}/clean"
+    state = client.get(url, headers=h).json()["jobs"][0]
+    assert state["status"] == "failed" and state["blocked"] and "不完整" in state["error"]
+    for endpoint in ("preview", "frames/0", "download", "download?full=true"):
+        response = client.get(f"{BASE}/clean/{job.id}/{endpoint}", headers=h)
+        assert response.status_code == 409 and "不完整" in response.json()["detail"]
+    body = {"version": 1, "shot": None, "consent": "upload-to-mediakit"}
+    assert client.post(url, headers=h, json=body).status_code == 409
+    assert not clip_worker.process_one()
+
+    # Even if an incompatible processor returns analysis data, retain the request scope.
+    job.result, job.status = {"token": "internal", "shot": 3}, "queued"
+    db_session.commit()
+    monkeypatch.setattr(volc, "process", lambda *_: {"work_key": "FrameIndexes/wrong", "info": {}})
+    assert clip_worker.process_one()
+    state = client.get(url, headers=h).json()["jobs"][0]
+    assert state["status"] == "failed" and state["shot"] == 3 and "不完整" in state["error"]
+
+
+def test_missing_cloud_file_recovers_from_checkpoint_without_new_upload(
+    client, super_admin_headers, product, fake_engine, db_session, mock_volc, monkeypatch,
+):
+    from app.services import clip_volcengine as volc
+
+    h = super_admin_headers
+    sid = upload(client, h, product)["source_id"]
+    assert clip_worker.process_one()
+    revision = db_session.scalar(select(ClipRevision).where(ClipRevision.source_id == sid))
+    assert client.put(BASE + "/volcengine/keys/mediakit", headers=h, json={"key": "demo-media-key"}).is_success
+    checkpoint = dict(engine=volc.ENGINE, root="Clean/missing", token="internal", task_id="original", shot=3, count=1)
+    job = ClipJob(source_id=sid, kind="mediakit", revision_id=revision.id, created_by=revision.created_by,
+                  status="ready", progress=100, result=checkpoint)
+    db_session.add(job)
+    db_session.commit()
+    url = f"{BASE}/sources/{sid}/clean"
+    state = client.get(url, headers=h).json()["jobs"][0]
+    assert state["status"] == "failed" and state["resume"] and not state["blocked"]
+    assert "task_id" not in state and "token" not in state
+
+    def restore(source, revision, request, progress, save):
+        assert request["task_id"] == "original" and request["token"] == "internal"
+        folder = media_path(request["root"])
+        folder.mkdir(parents=True)
+        (folder / "clean.mp4").write_bytes(b"recovered")
+        return request
+
+    monkeypatch.setattr(volc, "process", restore)
+    body = {"version": 1, "shot": 3, "consent": "upload-to-mediakit"}
+    assert client.post(url, headers=h, json=body).json()["id"] == job.id
+    assert clip_worker.process_one()
+    assert client.get(url, headers=h).json()["jobs"][0]["status"] == "ready"
+    for endpoint in ("preview", "download?full=true"):
+        assert client.get(f"{BASE}/clean/{job.id}/{endpoint}", headers=h).content == b"recovered"
+
+
+def test_worker_does_not_claim_unknown_tasks_and_observes_launcher_exit(
+    client, super_admin_headers, product, fake_engine, db_session,
+):
+    import os
+    import threading
+
+    sid = upload(client, super_admin_headers, product)["source_id"]
+    assert clip_worker.process_one()
+    source = db_session.get(ClipSource, sid)
+    db_session.add(ClipJob(source_id=sid, kind="future_task", created_by=source.created_by))
+    db_session.commit()
+    assert clip_worker._claim() is None
+    reader, writer = os.pipe()
+    stop = threading.Event()
+    listener = threading.Thread(target=clip_worker._watch_launcher, args=(reader, stop), daemon=True)
+    listener.start()
+    assert not stop.is_set()
+    os.close(writer)
+    listener.join(2)
+    os.close(reader)
+    assert stop.is_set()
+
+
 def test_archived_clean_job_hidden(client, super_admin_headers, product, fake_engine, db_session, mock_volc):
     h = super_admin_headers
     sid = upload(client, h, product)["source_id"]

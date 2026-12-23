@@ -40,6 +40,27 @@ class RemoteFailure(CloudError):
     """The task reached a terminal error. Only a new confirmed request can retry."""
 
 
+def output_directory(data: dict | None) -> Path:
+    """Require a scoped MediaKit artifact. Older workers sometimes published an analysis index."""
+    if (not isinstance(data, dict) or data.get("engine") != ENGINE
+            or not isinstance(data.get("root"), str) or not data["root"].startswith("Clean/")
+            or "shot" not in data or type(data.get("count")) is not int or data["count"] < 1
+            or (data["shot"] is not None and (
+                type(data["shot"]) is not int or data["shot"] < 1 or data["count"] != 1))):
+        raise CloudError("去字幕任务记录不完整，无法定位成品，请核对原任务")
+    names = ["clean.mp4"]
+    if data["shot"] is None:
+        names.extend(["preview.mp4", "clips.zip"])
+    try:
+        folder = media_path(data["root"])
+        if (folder.is_relative_to(media_path("Clean"))
+                and all((folder / name).is_file() and (folder / name).stat().st_size for name in names)):
+            return folder
+    except (ValueError, OSError):
+        pass
+    raise CloudError("本机缺少去字幕成品，请核对原任务或恢复文件")
+
+
 def status(db, service: str) -> dict:
     record = get_credential_record(db, PROVIDERS[service])
     if not record:
@@ -274,4 +295,6 @@ def process(source, revision, request, progress, checkpoint):
         # An interrupted local run cannot be timed reliably from a later retry.
         if not resumed:
             timing["total_s"] = round(time.monotonic() - started, 3)
-        return {**result, "root": root, "shot": shot, "timing": timing}
+        # Keep the server-side checkpoint so a lost file can be downloaded again.
+        return {**result, "root": root, "shot": shot, "timing": timing,
+                "token": request["token"], "task_id": request["task_id"]}

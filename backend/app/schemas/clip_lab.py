@@ -150,6 +150,7 @@ class ClipCloudJob(ClipExportOut):
     shot: int | None
     count: int
     resume: bool
+    blocked: bool = False
 
 
 class ClipCleanOut(BaseModel):

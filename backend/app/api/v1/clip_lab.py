@@ -580,9 +580,18 @@ def _cloud_jobs(db, revision, *, lock=False):
 
 
 def _cloud_out(job):
-    data = job.result or {}
-    return ClipCloudJob(**_export_out(job).model_dump(), shot=data.get("shot"), timing=data.get("timing"),
-                        count=data.get("count", 0), resume=bool(data.get("task_id")))
+    data = job.result if isinstance(job.result, dict) else {}
+    state = _export_out(job)
+    if state.status == "ready":
+        try:
+            volc.output_directory(data)
+        except volc.CloudError as exc:
+            resume = "shot" in data and bool(data.get("task_id") and data.get("token"))
+            return ClipCloudJob(id=job.id, status="failed", progress=0, error=str(exc),
+                                shot=data.get("shot") if type(data.get("shot")) is int else None,
+                                count=0, resume=resume, blocked=not resume)
+    return ClipCloudJob(**state.model_dump(), shot=data.get("shot"), timing=data.get("timing"),
+                        count=data.get("count", 0), resume=bool(data.get("task_id")) and state.status != "ready")
 
 
 def _trial_path(source: ClipSource, name: str):
@@ -643,12 +652,20 @@ def start_clean(source_id: int, payload: ClipCloudIn, db: DB, user: Exporter) ->
     ).values(version=payload.version, updated_at=ClipSource.updated_at))
     if not locked.rowcount:
         raise HTTPException(409, "切点版本已变更，请刷新后再生成")
-    job = next((j for j in _cloud_jobs(db, revision, lock=True)
-                if (j.result or {}).get("shot") == payload.shot), None)
+    jobs = _cloud_jobs(db, revision, lock=True)
+    if any(not isinstance(j.result, dict) or "shot" not in j.result for j in jobs):
+        raise HTTPException(409, "有去字幕任务缺少范围记录，请先核对原任务，避免重复扣费")
+    job = next((j for j in jobs if j.result["shot"] == payload.shot), None)
     if job is None:
         job = ClipJob(source_id=source_id, kind="mediakit", revision_id=revision.id, created_by=user.id,
                       result={"token": uuid4().hex, "shot": payload.shot})
         db.add(job)
+    elif job.status == "ready":
+        existing = _cloud_out(job)
+        if existing.blocked:
+            raise HTTPException(409, existing.error)
+        if existing.resume:
+            job.status, job.progress, job.error = "queued", 0, None
     elif job.status == "failed":
         # Preserve the idempotency token and the remote task ID across network failures.
         job.status, job.progress, job.error = "queued", 0, None
@@ -661,13 +678,17 @@ def _clean_file(db, user, job_id, name, *, full_only=False):
     if not settings.CLIP_CLEAN or not job or job.kind != "mediakit":
         raise HTTPException(404, "去字幕任务不存在")
     source = _one(db, user, job.source_id, ready=True)[0]
-    if job.status != "ready" or not job.result:
+    if job.status != "ready":
         raise HTTPException(409, "去字幕尚未完成")
+    try:
+        folder = volc.output_directory(job.result)
+    except volc.CloudError as exc:
+        raise HTTPException(409, str(exc)) from None
     if job.result.get("shot") is not None:
         if full_only or name == "clips.zip":
             raise HTTPException(404, "单镜请使用 MP4 预览或下载")
         name = "clean.mp4"
-    path = media_path(job.result["root"] + "/" + name)
+    path = folder / name
     if not path.is_file():
         raise HTTPException(404, "去字幕文件不存在，请重试")
     return path, source.work_key

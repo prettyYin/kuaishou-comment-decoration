@@ -97,12 +97,12 @@ def serve() -> None:
             raise HTTPException(404)
         return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-store"})
 
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, timeout_graceful_shutdown=5))
     STOP.unlink(missing_ok=True)
     with (STATE / "worker.log").open("ab") as output:
         worker = subprocess.Popen(
-            [sys.executable, "-u", "-m", "app.clip_worker"], cwd=ROOT,
-            stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            [sys.executable, "-u", "-m", "app.clip_worker", "--local"], cwd=ROOT,
+            stdin=subprocess.PIPE, stdout=output, stderr=output,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
@@ -115,14 +115,24 @@ def serve() -> None:
         try:
             server.run()
         finally:
-            if worker.poll() is None:
-                worker.terminate()
-            worker.wait(timeout=10)
+            # Let the worker finish a possible paid request and save its task ID.
+            worker.stdin.close()
+            worker.wait()
             STOP.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
     os.chdir(ROOT)
     configure()
-    prepare()
-    serve()
+    # Keep exclusive ownership until both the listener and its worker have exited.
+    with (STATE / "instance.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise SystemExit("Clip lab is already running or finishing a previous task.") from None
+        prepare()
+        serve()

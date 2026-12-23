@@ -86,6 +86,7 @@ export interface CloudJob extends ClipExport {
   shot: number | null;
   count: number;
   resume: boolean;
+  blocked: boolean;
 }
 export interface CleanJob {
   version: number;
