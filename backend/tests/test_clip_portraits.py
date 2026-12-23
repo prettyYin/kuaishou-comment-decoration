@@ -11,21 +11,26 @@ def unit(shot, origin, family, *, source=1, ms=1600, subtype="状态展示", pos
 
 
 def test_one_best_edit_per_other_origin_preserving_every_occurrence():
-    target = unit(5, "A", "selfie")
+    target = unit(5, "A", "selfie", source=3)
     longer = unit(22, "A", "selfie", ms=2870)
-    street = unit(27, "A", "street", source=3, ms=2500)
+    street = unit(27, "D", "street", source=3, ms=2500)
     before_after = unit(12, "B", "change", source=2, subtype="妆前妆后")
     smile = unit(1, "C", "smile", ms=1430)
     other = unit(18, "C", "smile", source=2, ms=2630)
     pool = [target, before_after, other, longer, smile, street]
     result = choices(target, pool)
     assert result == choices(target, reversed(pool))
-    assert [o.preferred for o in result.alternatives] == [smile, before_after]
+    assert [o.preferred for o in result.alternatives] == [smile, street, before_after]
     assert result.alternatives[0].other_edits == [other]
-    assert set(u.first_shot for u in result.same_origin) == {22, 27}
+    assert result.same_origin == [longer]
     assert not result.visual_candidates and not result.withheld
     assert choices(longer, pool).alternatives[0].preferred == other
-    assert not choices(target, [target, street, longer]).alternatives
+    assert not choices(target, [target, longer]).alternatives
+    # 12.18.7 shots 05 and 27 are separate originals in the same category.
+    assert choices(street, [target, street]).alternatives[0].preferred == target
+    kept = choices(target, pool, used=[street])
+    assert kept.same_origin == [longer]
+    assert [(i.unit, i.reason) for i in kept.withheld] == [(street, "already_used")]
 
 
 def test_ambiguous_visual_matches_do_not_confirm_or_silently_reuse_an_original():

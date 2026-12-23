@@ -35,7 +35,7 @@ def build(path: Path, db) -> Path:
     from app.models import ClipRevision, ClipSource
     from app.services.clip_actions import (
         Action, DemoPart, DemoSequence, Example, Portrait, PortraitCut, PortraitExample, PortraitOrigin,
-        examples_path, publish, samples, signature,
+        PORTRAIT_CATEGORY, examples_path, publish, samples, signature,
     )
     from app.services.clip_engine import RESIDUAL_FRAMES
     from app.services.clip_lab_storage import media_path
@@ -91,7 +91,7 @@ def build(path: Path, db) -> Path:
     examples, memberships, sequences = {}, {}, []
     variants = {p.family_key: [] for p in training.portraits}
     if len(variants) != len(training.portraits):
-        raise ValueError("同一画面的不同剪法请放在同一条人物展示标注下")
+        raise ValueError(f"同一画面的不同剪法请放在同一条{PORTRAIT_CATEGORY}标注下")
     origins = {p.family_key: [] for p in training.portraits}
     confirmed = {}
     owners, corrections = {}, []
@@ -179,7 +179,7 @@ def build(path: Path, db) -> Path:
                     key = adjusted.get(shot) or fingerprint(shot)
                     owner = (p.family_key, step)
                     if owners.setdefault(key, owner) != owner:
-                        raise ValueError("同一画面存在冲突的人物展示标注")
+                        raise ValueError(f"同一画面存在冲突的{PORTRAIT_CATEGORY}标注")
                     row.append(key)
                 if row not in variants[p.family_key]:
                     variants[p.family_key].append(row)
@@ -199,7 +199,7 @@ def build(path: Path, db) -> Path:
         if not adjusted.keys() <= singles:
             raise ValueError("原料边界两侧均须独立标注为单镜")
     if owners.keys() & examples.keys():
-        raise ValueError("同一画面不能同时标为使用演示和独立人物展示")
+        raise ValueError(f"同一画面不能同时标为使用演示和{PORTRAIT_CATEGORY}")
     portraits = [PortraitExample(**p.model_dump(exclude={"references"}), variants=variants[p.family_key],
                                  origins=origins[p.family_key])
                  for p in training.portraits]

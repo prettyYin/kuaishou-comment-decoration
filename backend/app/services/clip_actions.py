@@ -77,7 +77,7 @@ class PortraitExample(Portrait):
     @model_validator(mode="after")
     def complete_variants(self):
         if any(len(row) != len(self.actions) for row in self.variants):
-            raise ValueError("每条人物展示样本须按顺序覆盖全部子镜")
+            raise ValueError(f"每条{PORTRAIT_CATEGORY}样本须按顺序覆盖全部子镜")
         return self
 
 
@@ -373,9 +373,7 @@ def _portraits(views: dict, bounds: list[int], barriers: set[int],
         if first in adjusted:
             unit["review_range"] = [bounds[first - 1], bounds[first]]
         add_library_names(unit)
-        unit["search_terms"] = list(dict.fromkeys([
-            PORTRAIT_CATEGORY, "人物形象展示", *unit["search_terms"], *portrait.keywords,
-        ]))
+        unit["search_terms"] = list(dict.fromkeys([PORTRAIT_CATEGORY, *unit["search_terms"], *portrait.keywords]))
         units.append(unit)
     return units
 
@@ -458,7 +456,7 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
         digest = getattr(source, "content_sha256", None)
-        identity = dict(engine=ENGINE, grouping=4, naming=2, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=4, naming=3, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_sha256=digest,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
