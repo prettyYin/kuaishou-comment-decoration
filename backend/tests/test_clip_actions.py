@@ -368,6 +368,51 @@ def test_portraits_match_whole_sequences_and_keep_reused_singles_separate(tmp_pa
     assert bank.read_bytes() == published
 
 
+def test_portrait_origins_are_confirmed_per_use_not_per_action_or_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir()
+    smile, walk = _texture(12), _texture(45)
+    bounds = _scene(work, [smile, walk, smile, smile])
+    source = SimpleNamespace(id=1, brand_id=2, spu_id=3, work_key="work",
+                             content_sha256="a" * 64, stream_info={"frame_count": bounds[-1]})
+    revision = SimpleNamespace(version=1, cuts=bounds[1:-1])
+    db = Mock()
+    db.execute.return_value.one.return_value = (source, revision)
+
+    def ref(shot, origin):
+        return dict(source_id=1, version=1, first_shot=shot, origin_key=origin)
+
+    training = dict(brand_id=2, spu_id=3, portraits=[
+        dict(family_key="smile", scene="室内", subtype="状态展示", actions=["微笑"],
+             references=[ref(1, "original-A"), ref(3, "original-B")]),
+        dict(family_key="walk", scene="街头", subtype="状态展示", actions=["行走"],
+             references=[ref(2, "original-A")]),
+    ])
+    path = tmp_path / "labels.json"
+    actions.publish(path, training)
+    dest = build(path, db)
+    published = dest.read_bytes()
+    units = actions.material_units(source, revision, set())
+    assert [u.get("origin_key") for u in units] == ["original-A", "original-A", "original-B", None]
+    assert [u["name"] for u in units] == ["室内_微笑", "街头_行走", "室内_微笑", "室内_微笑"]
+    assert units[3]["origin_candidates"] == ["original-A", "original-B"]
+    assert not actions.material_groups(source, revision, set())
+    # An unrelated cut revision keeps existing confirmed spans. A new video
+    # with identical frames and shot numbers receives suggestions only.
+    revised = actions.material_units(source, SimpleNamespace(version=2, cuts=[10, 20, 31]), set())
+    assert [u.get("origin_key") for u in revised] == ["original-A", "original-A"]
+    source.content_sha256 = "b" * 64
+    candidates = actions.material_units(source, revision, set())
+    assert all("origin_key" not in u for u in candidates)
+    assert candidates[1]["origin_candidates"] == ["original-A"]
+    training["portraits"][0]["references"].append(ref(1, "another"))
+    actions.publish(path, training)
+    with pytest.raises(ValueError, match="两条创作者原片"):
+        build(path, db)
+    assert dest.read_bytes() == published
+
+
 def test_portrait_boundary_is_private_and_scoped_to_source_and_original_cuts(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path))
     work = tmp_path / "work"
@@ -380,7 +425,7 @@ def test_portrait_boundary_is_private_and_scoped_to_source_and_original_cuts(tmp
     db.execute.return_value.one.return_value = (source, rev)
     training = dict(brand_id=2, spu_id=3, portraits=[
         dict(family_key=key, scene=scene, subtype=kind, actions=[action],
-             references=[dict(source_id=1, version=1, first_shot=i)])
+             references=[dict(source_id=1, version=1, first_shot=i, origin_key=key)])
         for i, key, scene, kind, action in [(1, "a", "室内", "状态展示", "微笑拨发"),
                                              (2, "b", "正脸", "妆前妆后", "抬眼变妆")]
     ], portrait_cuts=[dict(source_id=1, version=1, first_shot=1, boundary=7)])
@@ -392,6 +437,7 @@ def test_portrait_boundary_is_private_and_scoped_to_source_and_original_cuts(tmp
     units = actions.material_units(source, rev, set())
     assert [(u["start_frame"], u["end_frame"]) for u in units] == [(0, 7), (7, 20)]
     assert [u["review_range"] for u in units] == [[0, 10], [10, 20]]
+    assert [u["origin_key"] for u in units] == ["a", "b"]
     assert rev.cuts == bounds[1:-1] and not actions.material_groups(source, rev, set())
     assert not actions.material_units(source, rev, {10})
     assert not actions.material_units(source, SimpleNamespace(version=2, cuts=[9]), set())

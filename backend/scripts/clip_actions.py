@@ -34,7 +34,7 @@ def build(path: Path, db) -> Path:
 
     from app.models import ClipRevision, ClipSource
     from app.services.clip_actions import (
-        Action, DemoPart, DemoSequence, Example, Portrait, PortraitCut, PortraitExample,
+        Action, DemoPart, DemoSequence, Example, Portrait, PortraitCut, PortraitExample, PortraitOrigin,
         examples_path, publish, samples, signature,
     )
     from app.services.clip_engine import RESIDUAL_FRAMES
@@ -70,8 +70,11 @@ def build(path: Path, db) -> Path:
     class Boundary(Reference):
         boundary: int = Field(gt=0)
 
+    class PortraitReference(Reference):
+        origin_key: str | None = Field(default=None, min_length=1, max_length=40, pattern=r"^\S+$")
+
     class PortraitLabel(Portrait):
-        references: list[Reference] = Field(min_length=1)
+        references: list[PortraitReference] = Field(min_length=1)
 
     class Training(BaseModel):
         brand_id: int = Field(gt=0)
@@ -89,6 +92,8 @@ def build(path: Path, db) -> Path:
     variants = {p.family_key: [] for p in training.portraits}
     if len(variants) != len(training.portraits):
         raise ValueError("同一画面的不同剪法请放在同一条人物展示标注下")
+    origins = {p.family_key: [] for p in training.portraits}
+    confirmed = {}
     owners, corrections = {}, []
     annotations = [*training.examples, *training.display_runs, *training.sequences, *training.portrait_cuts,
                    *(r for p in training.portraits for r in p.references)]
@@ -146,6 +151,7 @@ def build(path: Path, db) -> Path:
                                       signatures=[fingerprint(n) for n in range(part.first_shot, after)]))
             sequences.append(DemoSequence(parts=parts))
         adjusted = {}
+        effective = bounds.copy()
         for cut in training.portrait_cuts:
             if (cut.source_id, cut.version) != (sid, version):
                 continue
@@ -159,6 +165,7 @@ def build(path: Path, db) -> Path:
             corrections.append(PortraitCut(content_sha256=source.content_sha256, original=(left, old, right),
                                            boundary=cut.boundary, signatures=sigs))
             adjusted.update(enumerate(sigs, i))
+            effective[i] = cut.boundary
         singles = set()
         for p in training.portraits:
             for ref in p.references:
@@ -174,12 +181,27 @@ def build(path: Path, db) -> Path:
                     if owners.setdefault(key, owner) != owner:
                         raise ValueError("同一画面存在冲突的人物展示标注")
                     row.append(key)
-                variants[p.family_key].append(row)
+                if row not in variants[p.family_key]:
+                    variants[p.family_key].append(row)
+                if ref.origin_key is not None:
+                    start = effective[ref.first_shot - 1]
+                    end = effective[ref.first_shot - 1 + len(row)]
+                    span = (source.content_sha256, start, end)
+                    if span in confirmed:
+                        if confirmed[span] != ref.origin_key:
+                            raise ValueError("同一成片区间不能同时确认来自两条创作者原片")
+                        continue
+                    confirmed[span] = ref.origin_key
+                    origins[p.family_key].append(PortraitOrigin(
+                        origin_key=ref.origin_key, content_sha256=source.content_sha256,
+                        start_frame=start, end_frame=end,
+                    ))
         if not adjusted.keys() <= singles:
             raise ValueError("原料边界两侧均须独立标注为单镜")
     if owners.keys() & examples.keys():
         raise ValueError("同一画面不能同时标为使用演示和独立人物展示")
-    portraits = [PortraitExample(**p.model_dump(exclude={"references"}), variants=variants[p.family_key])
+    portraits = [PortraitExample(**p.model_dump(exclude={"references"}), variants=variants[p.family_key],
+                                 origins=origins[p.family_key])
                  for p in training.portraits]
     for seq in sequences:
         if any(key not in examples for part in seq.parts for key in part.signatures):

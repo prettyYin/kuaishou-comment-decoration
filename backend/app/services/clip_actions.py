@@ -52,7 +52,7 @@ class DemoSequence(BaseModel):
 
 
 class Portrait(BaseModel):
-    """An independent character shot or sequence. A family links related edits, not people."""
+    """One visual pattern. A creator's original can contain several such patterns."""
     family_key: Word
     subtype: Literal["状态展示", "妆前妆后"]
     scene: Word
@@ -60,9 +60,18 @@ class Portrait(BaseModel):
     keywords: list[Word] = Field(default_factory=list)
 
 
+class PortraitOrigin(BaseModel):
+    """Developer-confirmed use of a creator's original in one finished video."""
+    origin_key: Word
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    start_frame: int = Field(ge=0)
+    end_frame: int = Field(gt=0)
+
+
 class PortraitExample(Portrait):
     # A second edit may have a different midpoint even when its first frame is identical.
     variants: list[list[Signature]] = Field(min_length=1)
+    origins: list[PortraitOrigin] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def complete_variants(self):
@@ -417,6 +426,22 @@ def classify(work: Path, bounds: list[int], examples: list[Example], barriers: s
     return sorted([*groups, *units], key=lambda item: item["start_frame"])
 
 
+def _link_portrait_origins(units: list[dict], portraits: list[PortraitExample], digest: str | None) -> None:
+    """A visual match can suggest an original, but only the approved interval confirms it."""
+    by_family = {p.family_key: p.origins for p in portraits if p.origins}
+    for unit in units:
+        origins = by_family.get(unit.get("family_key"))
+        if not origins:
+            continue
+        for ref in origins:
+            if (ref.content_sha256 == digest and ref.start_frame == unit["start_frame"]
+                    and ref.end_frame == unit["end_frame"]):
+                unit["origin_key"] = ref.origin_key
+                break
+        else:
+            unit["origin_candidates"] = sorted({ref.origin_key for ref in origins})
+
+
 def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int]) -> list[dict]:
     """Private material index. Retain every occurrence, including independent single shots."""
     try:
@@ -430,7 +455,7 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
         digest = getattr(source, "content_sha256", None)
-        identity = dict(engine=ENGINE, grouping=4, naming=1, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=4, naming=1, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_sha256=digest,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
@@ -447,10 +472,11 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         if (data["brand_id"], data["spu_id"]) != (source.brand_id, source.spu_id):
             return []
         cuts = [PortraitCut.model_validate(row) for row in data.get("portrait_cuts", [])]
+        portraits = [PortraitExample.model_validate(p) for p in data.get("portraits", [])]
         units = classify(work, bounds, [Example.model_validate(e) for e in data["examples"]], barriers,
                          [DemoSequence.model_validate(seq) for seq in data.get("sequences", [])],
-                         [PortraitExample.model_validate(p) for p in data.get("portraits", [])],
-                         [cut for cut in cuts if cut.content_sha256 == digest])
+                         portraits, [cut for cut in cuts if cut.content_sha256 == digest])
+        _link_portrait_origins(units, portraits, digest)
         publish(index, dict(identity=identity, units=units))
         return units
     except (OSError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError, cv2.error):

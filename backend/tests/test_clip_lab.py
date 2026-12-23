@@ -343,7 +343,8 @@ def test_action_names_are_private_even_when_speech_is_disabled(
     assert clip_worker.process_one()
     span = dict(start_frame=12, end_frame=30, first_shot=3, last_shot=4)
     monkeypatch.setattr(clip_lab, "material_groups", lambda *args: [
-        dict(**span, name="抹黑眼圈_单手抹开", category=["使用演示", "眼下遮瑕"], children=[{"distance": 0}])
+        dict(**span, name="车内_侧脸远望_闭眼睁眼", category=["人物形象展示", "状态展示"],
+             family_key="car", origin_key="original-A", children=[{"distance": 0}])
     ])
     result = client.get(f"{BASE}/sources/{sid}/recommendations", headers=super_admin_headers).json()
     assert result["status"] == "disabled" and result["actions"] == [span]
@@ -352,7 +353,8 @@ def test_action_names_are_private_even_when_speech_is_disabled(
     parts = [dict(start_frame=0, end_frame=12, first_shot=1, last_shot=2), span]
     monkeypatch.setattr(clip_lab, "material_groups", lambda *args: [
         dict(**full, name="连续演示", display_name="整组短名", search_terms=["遮盖", "防水"], children=[], parts=[
-            dict(**p, name="内部动作", display_name="短名", search_terms=[point], selling_point=point,
+            dict(**p, name="内部动作", display_name="短名", origin_candidates=["original-A"],
+                 search_terms=[point], selling_point=point,
                  children=[{"distance": 4}]) for p, point in zip(parts, ["遮盖", "防水"])
         ])
     ])
