@@ -10,6 +10,7 @@ interface Range {
 }
 
 export interface Replacement extends Range {
+  edits?: Record<string, Replacement>;
   asset_id: number;
   source_id: number;
   version: number;
@@ -42,7 +43,7 @@ export interface Plan {
 
 export interface RemixJob {
   id: number;
-  status: "queued" | "processing" | "ready" | "failed";
+  status: "queued" | "processing" | "ready" | "failed" | "cancelled";
   plan: Plan;
   progress: number;
   error: string | null;

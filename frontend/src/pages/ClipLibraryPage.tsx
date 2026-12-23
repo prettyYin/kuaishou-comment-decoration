@@ -122,6 +122,7 @@ export function ClipLibraryPage() {
       </div>
       <div className="flex flex-wrap gap-2">
         <Link className={button} to="/clip-lab/sources"><ArrowLeft size={15} />成片库</Link>
+        <Link className={button} to="/clip-lab/outputs">裂变成片库</Link>
         <button className={button} onClick={() => { setPanel(true); reload(); }}><ListChecks size={16} />入库记录
           {failed.length > 0 ? <span className="badge-amber rounded-md px-1.5 text-xs">{failed.length} 异常</span> :
             active.length > 0 ? <LoaderCircle className="animate-spin" size={14} /> : null}

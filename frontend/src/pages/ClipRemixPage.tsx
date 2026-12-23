@@ -1,217 +1,262 @@
-import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Check, Download, LoaderCircle, Play, RefreshCw, Replace } from "lucide-react";
-import { shotLabel } from "@/components/clip-lab/LibraryPlayer";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Download, LoaderCircle, Minus, Plus, RefreshCw } from "lucide-react";
+import { Modal } from "@/components/Modal";
 import { clock, RemixPlayer } from "@/components/clip-lab/RemixPlayer";
+import { ShotManager } from "@/components/clip-lab/ShotManager";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { remix, type Plan, type Position, type RemixJob } from "@/lib/clipRemix";
+import { remix, type Position, type RemixJob } from "@/lib/clipRemix";
+import { percent, seconds, selection, studio, type Output, type Pins, type Snapshot } from "@/lib/clipStudio";
 
 const secondary = "theme-btn-secondary inline-flex items-center justify-center gap-2 px-3 h-9 rounded-xl text-sm disabled:opacity-50";
 const primary = "theme-btn-primary inline-flex items-center justify-center gap-2 px-4 h-10 rounded-xl font-medium text-sm disabled:opacity-50";
-const duration = (ms: number) => (ms / 1000).toFixed(2) + " 秒";
 const path = (source: number) => "/clip-lab/remix/" + source;
+const message = (e: unknown) => e instanceof Error ? e.message : "请求失败，请重试";
 
 export function ClipRemixPage() {
   const { sourceId, jobId } = useParams();
-  return <Workspace key={sourceId + "/" + jobId} source={Number(sourceId)} id={Number(jobId) || 0} />;
+  const [params] = useSearchParams();
+  const parent = Number(params.get("parent")) || undefined;
+  return <Workspace key={[sourceId, jobId, parent].join("/")} source={Number(sourceId)}
+    id={Number(jobId) || undefined} parent={parent} />;
 }
 
-function Workspace({ source, id }: { source: number; id: number }) {
-  const { can, user } = useAuth();
+function Workspace({ source, id, parent }: { source: number; id?: number; parent?: number }) {
+  const { can } = useAuth();
   const navigate = useNavigate();
-  const allowExport = can(PERMS.CLIP_LAB_EXPORT);
-  const developer = user?.clip_lab_dev && can(PERMS.CLIP_LAB_ANNOTATE);
+  const allowed = can(PERMS.CLIP_LAB_EXPORT);
+  const [pins, setPins] = useState<Pins>();
   const [trial, setTrial] = useState(false);
-  const [recent, setRecent] = useState<number[]>([]);
-  const [retry, setRetry] = useState(0);
+  const [data, setData] = useState<Snapshot>();
   const [job, setJob] = useState<RemixJob>();
-  const [plan, setPlan] = useState<Plan>();
+  const [record, setRecord] = useState<Output>();
+  const [previous, setPrevious] = useState<number>();
+  const [recent, setRecent] = useState<number[]>([]);
   const [jump, setJump] = useState<{ row: Position; play?: boolean }>();
-  const [selection, setSelection] = useState(new Set<number>());
-  const [filter, setFilter] = useState<"all" | "change" | "keep">("all");
-  const [busy, setBusy] = useState(false);
+  const [focus, setFocus] = useState<Position>();
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const [actionError, setActionError] = useState("");
-  const generating = job?.status === "queued" || job?.status === "processing";
+  const [amount, setAmount] = useState("1");
+  const [range, setRange] = useState(false);
+  const [level, setLevel] = useState<number>();
+  const [retry, setRetry] = useState(0);
+  const sequence = useRef(0);
+  const delay = useRef<number | undefined>(undefined);
+  const plan = job?.plan || data?.plan;
   const ready = job?.status === "ready";
+  const count = Number(amount);
+  const reload = () => setRetry(v => v+1);
 
   useEffect(() => {
     const ctrl = new AbortController();
-    remix.recent(source, ctrl.signal).then(setRecent).catch(() => {});
-    return () => ctrl.abort();
-  }, [source, id, retry]);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
+    const seq = ++sequence.current;
     let timer = 0;
+    setBusy(true);
     setError("");
-    setActionError("");
-    setPlan(undefined);
-    setJob(undefined);
-    async function load(first: boolean) {
+    setData(undefined);
+    setLevel(undefined);
+    remix.recent(source, ctrl.signal).then(setRecent).catch(() => {});
+    async function load() {
       try {
+        const state = await studio.pins(source);
         const task = id ? await remix.status(id, ctrl.signal) : undefined;
-        const data = task?.plan ?? await remix.plan(source, trial, ctrl.signal);
-        if (ctrl.signal.aborted) return;
-        if (data.source_id !== source) throw new Error("该方案与原片不符");
-        if (first) {
-          setPlan(data);
-          const changes = data.positions.filter(row => row.replacement);
-          setSelection(new Set(changes.map(r => r.start_frame)));
-          setFilter(changes.length ? "change" : "all");
-          setJump({ row: changes[0] ?? data.positions[0] });
-        }
+        if (seq !== sequence.current) return;
+        if (task && task.plan.source_id !== source) throw new Error("该成片与原片不符");
+        setPins(state);
         setJob(task);
-        if (task?.status === "queued" || task?.status === "processing")
-          timer = window.setTimeout(() => load(false), 1800);
+        if (task) {
+          setJump({ row: task.plan.positions[0] });
+          if (task.status === "processing" || task.status === "queued") {
+            timer = window.setTimeout(load, 1800);
+            return;
+          }
+          if (task.status !== "ready") throw new Error(task.error || "任务已取消");
+          const current = (await studio.outputs({ mine: false, job_id: id })).items[0];
+          if (seq !== sequence.current) return;
+          setRecord(current);
+        }
+        const dev = task?.plan.trial ?? state.development;
+        setTrial(dev);
+        const next = await studio.plan(source, { trial: dev, parent }, id);
+        if (seq !== sequence.current) return;
+        setData(next);
+        setJump({ row: (task?.plan || next.plan).positions[0] });
       } catch (e) {
-        if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : "无法载入方案");
+        if (seq === sequence.current) setError(message(e));
+      } finally {
+        if (seq === sequence.current) setBusy(false);
       }
     }
-    load(true);
-    return () => { ctrl.abort(); clearTimeout(timer); };
-  }, [source, id, trial, retry]);
+    load();
+    return () => { ++sequence.current; ctrl.abort(); clearTimeout(timer); clearTimeout(delay.current); };
+  }, [source, id, parent, retry]);
 
-  async function submit(data: Plan) {
+  async function refresh(body: object, dev = trial) {
+    const seq = ++sequence.current;
     setBusy(true);
-    setActionError("");
+    setError("");
     try {
-      if (job) {
-        await remix.download(job.id);
-        if (!data.trial) setJob({ ...job, exported: true });
-      } else {
-        const created = await remix.create(data, Array.from(selection));
-        navigate(path(source) + "/" + created.id);
-      }
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "生成失败，请重试");
-    } finally { setBusy(false); }
+      const next = await studio.plan(source, { trial: dev, parent, ...body }, id);
+      if (seq !== sequence.current) return;
+      setData(next);
+      setTrial(dev);
+    } catch (e) { if (seq === sequence.current) setError(message(e)); }
+    finally { if (seq === sequence.current) { setLevel(undefined); setBusy(false); } }
   }
 
-  const count = selection.size;
-  const restart = () => id ? navigate(path(source)) : setRetry(n => n + 1);
-  const changeMode = () => setTrial(v => !v);
-  const rows = plan?.positions.filter(r => filter === "all" || (filter === "change" ? r.replacement : !r.replacement));
+  async function pin(key?: string, remove = false) {
+    if (!key && !window.confirm("解除这条原片的全部固定？所有批次和迭代将使用新的固定状态。")) return;
+    const request = { key, job: id, remove, version: data?.version ?? pins?.version, confirm: !key };
+    setBusy(true);
+    setError("");
+    try {
+      try { await studio.pin(source, request); }
+      catch (e) {
+        if (!message(e).includes("确认覆盖")) throw e;
+        if (!window.confirm(message(e))) return;
+        await studio.pin(source, { ...request, confirm: true });
+      }
+      setPins(await studio.pins(source));
+      setFocus(undefined);
+      if (!data) reload();
+      else await refresh({});
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+
+  const levels = data?.capacity.slice() || [];
+  const repeat = record && data ? record.repeat*data.total : data?.repeat || 0;
+  if (data && !levels.some(([n]) => n === data.total)) levels.push([data.total, 0]);
+  if (data && !levels.some(([n]) => n === repeat)) levels.push([repeat, 0]);
+  levels.sort((a, b) => a[0]-b[0]);
+  const index = level ?? Math.max(0, levels.findIndex(([n]) => n === repeat));
+  const [value, capacity] = levels[index] || [0, 0];
+  const canGenerate = !!data && !!plan?.replaced && !data.taken && capacity > 0 && Number.isSafeInteger(count) && count > 0;
+  let low = value, high = value, maximum = capacity;
+  for (const [v, available] of [...levels].sort(([a], [b]) => Math.abs(a-value)-Math.abs(b-value))) {
+    if (maximum >= count) break;
+    if (v === value || !available) continue;
+    low = Math.min(low, v); high = Math.max(high, v); maximum += available;
+  }
+  function slide(i: number) {
+    if (!data) return;
+    clearTimeout(delay.current);
+    ++sequence.current;
+    setLevel(i);
+    setBusy(true);
+    const [target, usable] = levels[i];
+    const fixed = Object.fromEntries(Object.entries(selection(data.plan)).filter(([k]) => data.pinned.includes(Number(k))));
+    delay.current = window.setTimeout(() => refresh(usable ? { target } : { selection: fixed }), 140);
+  }
+  async function generate(widen = false, n = count) {
+    if (!data || !canGenerate || busy) return;
+    if (!widen && n > capacity) { setRange(true); return; }
+    if (data.conflict && !window.confirm("上版有画面与当前固定不同。确认按当前固定覆盖这些位置并生成？")) return;
+    setRange(false);
+    setBusy(true);
+    setError("");
+    try {
+      const res = await studio.generate(source, { trial, parent, count: n, version: data.version,
+        token: data.plan.token, confirm_pins: data.conflict, selection: selection(data.plan), interval: widen ? [low, high] : undefined });
+      navigate("/clip-lab/outputs?batch=" + res.batch);
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
   return <div className="space-y-4 theme-text-main">
     <header className="flex flex-wrap items-center gap-3">
-      <Link className={secondary} to="/clip-lab/sources"><ArrowLeft size={16} />成片库</Link>
-      <div className="min-w-0 flex-1 basis-52">
-        <h1 className="text-xl font-bold">{job ? (plan?.trial ? "开发对照" : "替换结果") + " #" + job.id : "自动换画面"}</h1>
-        <p className="theme-text-muted text-xs truncate mt-1" title={plan?.original_name}>{plan?.original_name}</p>
+      <Link className={secondary} to="/clip-lab/sources"><ArrowLeft size={15} />成片库</Link>
+      <div className="min-w-0 flex-1 basis-48">
+        <h1 className="text-xl font-bold">{id ? "成片对照 #"+id : parent ? "迭代成片 #"+parent : "智能裂变"}</h1>
+        <p className="theme-text-muted text-xs truncate mt-1">{plan && clock(plan.positions.at(-1)!.end_ms) + " · "}{record?.filename || plan?.original_name}</p>
       </div>
-      {recent.length > 0 && <select className="theme-select text-sm rounded-xl px-2 h-9" value={id}
+      <Link className={secondary} to="/clip-lab/outputs">裂变成片库</Link>
+      {recent.length > 0 && <select className="theme-select text-sm rounded-xl px-2 h-9" value={id || 0}
         aria-label="最近生成" onChange={e => navigate(path(source) + (e.target.value === "0" ? "" : "/" + e.target.value))}>
-        <option value={0}>{id ? "重新匹配" : "最近生成"}</option>
-        {recent.map(n => <option key={n} value={n}>方案 #{n}</option>)}
+        <option value={0}>{id ? "回到原片" : "最近生成"}</option>
+        {Array.from(new Set(id ? [id,...recent] : recent)).map(n => <option key={n} value={n}>成片 #{n}</option>)}
       </select>}
-      <button className={secondary} disabled={busy} onClick={restart}><RefreshCw size={15} />重新匹配</button>
-      {plan && allowExport && (!job || ready) && <button className={primary} disabled={busy || !count || !!error}
-        onClick={() => submit(plan)}>
-        {busy ? <LoaderCircle className="animate-spin" size={16} /> : job ? <Download size={16} /> : <Replace size={16} />}
-        {job ? (plan.trial ? "下载开发对照" : job.exported ? "重新下载成片" : "导出新成片") :
-          (busy ? "正在提交" : plan.trial ? "生成开发对照" : "生成对照预览") + (count ? " · " + count + " 处" : "")}
-      </button>}
-    </header>
-    {error ? <div role="alert" className="glass-panel p-10 text-center rounded-2xl">{error}
-      <button className="theme-text-accent ml-3" onClick={() => setRetry(n => n+1)}>重试</button></div> :
-      !plan || !jump ? <div className="py-16 flex items-center justify-center gap-2 theme-text-muted text-sm">
-        <LoaderCircle size={16} className="animate-spin" />正在核对切点、口播和可用画面…</div> :
-      <>
-        <div className={"rounded-xl px-4 py-3 flex flex-wrap items-center gap-2 text-sm " +
-          (plan.trial ? "badge-amber border" : "glass-panel")}>
-          <div className="flex-1 basis-64 leading-6">
-            {plan.trial ? <>带原字幕的开发对照可能出现文字、姓名角标与口播冲突。仅供核对，不计入裂变引用。</> :
-              <>只使用已发布的去字幕原料。保留原片声音和时长，按 0.8～1.2 倍速匹配完整动作。</>}
-            {!plan.replaced && <strong className="block">整片未变更。暂无合格候选，可逐位置查看保留原因。</strong>}
-          </div>
-          {developer && !job && <button className={secondary} disabled={busy} onClick={changeMode}>
-            {plan.trial ? "回到正式匹配" : "试配带字幕素材"}</button>}
-        </div>
-        {actionError && <p role="alert" className="badge-rose border rounded-xl text-sm p-3">{actionError}</p>}
-        {generating && <div className="glass-panel rounded-xl p-4 flex items-center gap-3 text-sm">
-          <LoaderCircle size={16} className="animate-spin" />
-          {job.status === "queued" ? "等待处理" : job.progress < 30 ? "核对来源" : job.progress < 78 ? "合成整片" : "校验画面与原声"}
-          <progress className="flex-1 min-w-0 accent-[var(--accent-1)]" max={100} value={job.progress} />
-          {job.progress}%
-        </div>}
-        {job?.status === "failed" && <div role="alert" className="badge-rose rounded-xl border p-3 text-sm">
-          生成失败，未登记引用。{job.error}</div>}
-        <div className="grid gap-4 items-start xl:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)]">
-          <div className="min-w-0">
-            <RemixPlayer plan={plan} ready={ready ? id : undefined} selection={selection}
-              jump={jump} choose={row => { setJump({ row }); setFilter("all");
-                requestAnimationFrame(() => document.getElementById("position-" + row.start_frame)?.scrollIntoView({ block: "nearest" }));
-              }} />
-            <div className="text-xs theme-text-muted mt-3 flex justify-between gap-2 flex-wrap">
-              <span>{ready ? "已替换" : job?.status === "failed" ? "失败" : "已选"} {count} 处 · 保留 {plan.positions.length - count} 处
-                {ready && " · 输出 " + job.frame_count + " 帧"}</span>
-              <div className="flex gap-3">
-                {user?.clip_lab_dev && <Link className="theme-text-accent" to={"/clip-lab/review/" + source}>查看整段素材</Link>}
-                <Link className="theme-text-accent" to="/clip-lab/library">查看原料库</Link>
-              </div>
-            </div>
-          </div>
-          <section className="glass-panel rounded-2xl min-w-0 overflow-hidden">
-            <div className="flex items-center px-4 flex-wrap gap-3 border-b border-[var(--border-subtle)]">
-              {([["all", "全部", plan.positions.length], ["change", job ? "替换" : "可替换", plan.replaced],
-                  ["keep", "保留", plan.positions.length - plan.replaced]] as const).map(([key, title, num]) =>
-                <button key={key} className={"text-sm py-3.5 border-b-2 " + (filter === key ?
-                  "border-current theme-text-accent font-semibold" : "theme-text-muted border-transparent")}
-                  onClick={() => setFilter(key)}>{title} {num}</button>)}
-              {!job && plan.replaced > 0 && <button className="ml-auto theme-text-accent text-xs" disabled={busy}
-                onClick={() => setSelection(new Set(count === plan.replaced ? [] :
-                  plan.positions.filter(r => r.replacement).map(r => r.start_frame)))}>
-                {count === plan.replaced ? "取消全选" : "全选"}</button>}
-            </div>
-            <div className="overflow-y-auto max-h-[min(72vh,830px)]">
-              {rows?.map(row => {
-                const v = row.replacement, selected = selection.has(row.start_frame);
-                return <article id={"position-" + row.start_frame} key={row.start_frame}
-                  className={"px-4 py-3.5 border-b border-[var(--border-subtle)] text-sm " +
-                  (row.start_frame === jump.row.start_frame ? "bg-[var(--surface-hover)]" : "")}>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {v && !job && <input type="checkbox" className="size-4 accent-[var(--accent-1)] cursor-pointer"
-                      checked={selected} disabled={busy} aria-label={"替换" + shotLabel(row)} onChange={() => {
-                        const next = new Set(selection);
-                        if (selected) next.delete(row.start_frame); else next.add(row.start_frame);
-                        setSelection(next);
-                      }} />}
-                    <button className="flex gap-2 items-center font-medium hover:text-[var(--accent-1)]"
-                      onClick={() => setJump({ row })}>{shotLabel(row)}
-                      <span className="text-xs font-normal tabular-nums theme-text-muted">
-                        {clock(row.start_ms)} · {duration(row.end_ms - row.start_ms)}</span>
-                    </button>
-                    <button className="flex items-center gap-1 text-xs theme-text-accent ml-auto py-1" onClick={() => setJump({ row, play: true })}>
-                      <Play size={13} />看衔接</button>
-                  </div>
-                  <p className="mt-1.5 font-medium break-all">{row.name}</p>
-                  {row.speech && <p className="text-sm mt-1 leading-6">{row.speech}</p>}
-                  {row.requires.length > 0 && <p className="text-xs theme-text-muted mt-1">口播要求 · {row.requires.join("、")}</p>}
-                  {v && <div className="mt-2 space-y-1.5 rounded-xl bg-[var(--surface-inset)] p-3 text-xs leading-5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <ArrowRight className="theme-text-accent" size={14} />
-                      <strong className="text-sm">{shotLabel(v)}{v.segment !== null && " · 片段 " + (v.segment+1)}</strong>
-                      <span>{duration(v.duration_ms)} · {Number(v.speed.toFixed(3))}×</span>
-                      <span className={"rounded-md px-1.5 " + (v.original ? "badge-amber" : "badge-emerald")}>
-                        {v.original ? "带原字幕" : "已去字幕"}</span>
-                    </div>
-                    <p className="break-all">{v.name} · {v.original_name}</p>
-                    <p className="theme-text-muted">取帧 [{v.start_frame}, {v.end_frame}) · {row.reason}</p>
-                    {v.original && v.speech && <p className="theme-text-muted">候选口播（不采用） · {v.speech}</p>}
-                  </div>}
-                  <div className="mt-2 flex items-center gap-2 text-xs theme-text-muted">
-                    {!selected ? <span>保留 · {v ? "已取消替换" : row.reason}</span> :
-                      <span className="inline-flex items-center gap-1 theme-text-accent">
-                        {ready && <Check size={14} />}{ready ? "已替换" : job?.status === "failed" ? "合成失败" : "待替换"}
-                      </span>}
-                  </div>
-                </article>;
-              })}
-              {!rows?.length && <div className="text-sm text-center py-12 theme-text-muted">暂无对应位置</div>}
-            </div>
-          </section>
-        </div>
+      {!id && <button className={secondary} disabled={busy} onClick={reload}><RefreshCw size={15} />重新匹配</button>}
+      {ready && allowed && id && <>
+        {!!record && <Link className={secondary} to={path(source)+"?parent="+id}>继续迭代</Link>}
+        <button className={primary} onClick={() => remix.download(id).catch(e => setError(message(e)))}><Download size={16} />下载成片</button>
       </>}
+    </header>
+    {error && <div className="badge-amber rounded-xl p-3 text-sm flex items-center flex-wrap gap-3">{error}
+      <button className={secondary} onClick={reload}>刷新</button>
+      {!data && pins?.pins.map(p => <button key={p.key} className={secondary} onClick={() => pin(p.key, true)}>解绑 {p.name} · {p.key}</button>)}
+    </div>}
+    {busy && !data && <p className="theme-text-muted text-sm flex gap-2 items-center"><LoaderCircle size={16} className="animate-spin" />正在核对素材及可用组合…</p>}
+    {job && !ready && <p className="text-sm">任务 #{id} · {job.progress}%</p>}
+    {data && plan && <section className="glass-panel rounded-2xl p-4 space-y-3">
+      <div className="flex flex-wrap gap-x-6 gap-y-3 items-center">
+        <div>
+          <p className="text-xs theme-text-muted">画面重复度</p>
+          <strong className="tabular-nums text-2xl">{percent(value/data.total)}</strong>
+          <span className="ml-2 text-xs theme-text-muted">{seconds(value/data.scale)}</span>
+        </div>
+        {!id && <div className="flex-1 basis-48">
+          <input type="range" min="0" max={Math.max(0, levels.length-1)} value={index} aria-label="画面重复度"
+            aria-valuetext={percent(value/data.total)} className="w-full accent-[var(--accent-1)] block"
+            disabled={(!data.capacity.length || (busy && level === undefined))} onChange={e => slide(Number(e.target.value))} />
+          <div className="text-xs theme-text-muted flex justify-between mt-2">
+            <span>最低 {percent(levels[0][0]/data.total)}</span><span>全部保留</span>
+          </div>
+        </div>}
+        <div className="text-sm space-y-1">
+          <p>{!id && <>本档最多 <strong className="theme-text-accent">{capacity.toLocaleString()}</strong> 条</>}</p>
+          <p className="text-xs theme-text-muted">已固定 {data.pins.length} 项 · 替换 {plan.replaced} 处</p>
+        </div>
+        {record?.parent_available && <button className={secondary} onClick={() => setPrevious(previous ? undefined : record.parent || undefined)}>
+          {previous ? "对照最初原片" : "对照上版 #" + record.parent}</button>}
+        {!id && allowed && <div className="flex items-center gap-3">
+          <div className="flex items-center h-10 border border-[var(--border-strong)] rounded-xl">
+            <button aria-label="减少数量" className="p-2" onClick={() => setAmount(String(Math.max(1,count-1)))}><Minus size={14} /></button>
+            <input aria-label="生成数量" className="text-center w-14 text-sm bg-transparent" inputMode="numeric"
+              value={amount} onChange={e => { if (/^\d*$/.test(e.target.value)) setAmount(e.target.value); }}
+              onBlur={() => { if (!Number.isSafeInteger(count) || count < 1) setAmount("1"); }} />
+            <button aria-label="增加数量" className="p-2" onClick={() => setAmount(String(count+1))}><Plus size={14} /></button>
+          </div>
+          <button className={primary} disabled={busy || !canGenerate} onClick={() => generate()}>
+            {busy && <LoaderCircle className="animate-spin" size={15} />}生成 {amount || 1} 条</button>
+        </div>}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs theme-text-muted items-center">
+        {pins?.development && !id && <label className="flex items-center gap-1.5">
+          <input type="checkbox" checked={trial} disabled={busy} onChange={() => refresh({}, !trial)} />开发对照</label>}
+        {trial && <span className="text-amber-600">可能带原字幕，与原声文字不一致 · 计入引用及避重</span>}
+        {!id && <>
+          {data.excess && <span>原有同源画面超限，禁止继续添加</span>}
+          {data.conflict && <span>固定画面与上版不同，生成前需确认</span>}
+          <details className="ml-auto relative"><summary className="cursor-pointer theme-text-accent">查看重复度限制</summary>
+            <div className="py-2 space-y-1">{Object.entries(data.limits).map(([reason, ticks]) => <p key={reason}>{reason} · {seconds(ticks/data.scale)}</p>)}
+              <p>以当前可生成的最低重复度统计</p>
+              <p>每条预计 {(data.estimate/1048576).toFixed(0)} MB</p>
+            </div></details>
+        </>}
+      </div>
+      {!id && (!data.capacity.length || !canGenerate || count > capacity) && <p className="text-xs badge-amber p-2 rounded-lg">
+        {!data.capacity.length ? "当前固定、原料与历史限制下没有新组合。保留全部原画面时不会生成副本。" :
+          data.taken ? "该组合已生成或正在排队，请换一组画面。" : !plan.replaced ? "已全部保留，请选择替换画面。" :
+          "本档最多生成 "+capacity+" 条，全部可用档位最多 "+levels.reduce((s,v) => s+v[1],0).toLocaleString()+" 条。"}
+      </p>}
+    </section>}
+    {plan && jump && (!id || ready) && <div className="grid gap-4 lg:grid-cols-[minmax(0,1.08fr)_minmax(375px,1fr)]">
+      <RemixPlayer plan={plan} ready={ready ? id : parent} previous={previous} jump={jump} pinned={data?.pinned}
+        selection={new Set(plan.positions.filter(r => r.replacement).map(r => r.start_frame))}
+        choose={row => { setJump({ row }); setFocus({ ...row }); }} />
+      {data && <ShotManager data={data} plan={plan} result={!!id} busy={busy} focus={focus} pin={pin}
+        toggle={toggle => refresh({ selection: selection(plan), toggle })} jump={(row, play) => setJump({ row, play })} />}
+    </div>}
+    {range && data && <Modal open title="当前重复度的组合不足" onClose={() => setRange(false)}>
+      <p className="text-sm leading-6">已选 {count} 条，{percent(value/data.total)} 最多生成 {capacity} 条。
+        {maximum >= count ? "扩大到 "+percent(low/data.total)+" ～ "+percent(high/data.total)+" 后最多可生成 "+maximum+" 条。" :
+          "所有可用档位合计最多 "+maximum+" 条，请减少数量。"}固定和同源限制始终生效。</p>
+      <div className="mt-6 flex flex-wrap justify-end gap-2">
+        <button className={secondary} onClick={() => setRange(false)}>返回调整</button>
+        <button className={secondary} onClick={() => generate(false,capacity)}>仅生成 {capacity} 条</button>
+        {maximum >= count && <button className={primary} onClick={() => generate(true)}>确认扩大并生成 {count} 条</button>}
+      </div>
+    </Modal>}
   </div>;
 }

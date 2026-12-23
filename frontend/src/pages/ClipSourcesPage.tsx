@@ -129,6 +129,7 @@ export function ClipSourcesPage() {
       </div>
       <div className="flex items-center flex-wrap gap-2">
         <Link to="/clip-lab/library" className={action}><Library size={16} />原料库</Link>
+        <Link to="/clip-lab/outputs" className={action}><Replace size={16} />裂变成片库</Link>
         {canConfigure && <button type="button" className={action} onClick={() => setSettings(true)}>
           <Settings2 size={16} />去字幕配置</button>}
         {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-5 h-10 disabled:opacity-50"
@@ -218,7 +219,7 @@ export function ClipSourcesPage() {
                 <td className="px-4"><div className="text-xs">{new Date(s.created_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })}</div>
                   <div className="theme-text-muted text-xs mt-1">{s.creator_name}</div></td>
                 <td className="px-4">{ready && <Link className="inline-flex gap-1.5 items-center mr-4 font-medium theme-text-accent"
-                  to={"/clip-lab/remix/" + s.id}><Replace size={15} />换画面</Link>}{ready ? developer ?
+                  to={"/clip-lab/remix/" + s.id}><Replace size={15} />智能裂变</Link>}{ready ? developer ?
                   <Link className="text-sm theme-text-accent inline-flex gap-1.5 items-center" to={"/clip-lab/review/" + s.id}><Scissors size={15} />校对切点</Link> :
                   <button className="theme-text-accent" onClick={() => setPreview(s)}>预览</button> :
                   s.status === "failed" && allowImport ? <button className="theme-text-accent" onClick={() => retry(s.id)}>重新分析</button> : "—"}</td>

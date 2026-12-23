@@ -11,7 +11,7 @@ export function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
   const requested = useLocation().state?.clipLab;
-  const destination = typeof requested === "string" && /^\/clip-lab(?:\/sources|\/library|\/review\/\d+|\/remix\/\d+(?:\/\d+)?)?\/?$/.test(requested)
+  const destination = typeof requested === "string" && /^\/clip-lab(?:\/sources|\/library|\/outputs|\/review\/\d+|\/remix\/\d+(?:\/\d+)?)?\/?$/.test(requested)
     ? requested : "/";
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

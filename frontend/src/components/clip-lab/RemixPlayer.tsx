@@ -23,12 +23,14 @@ function frameAt(times: number[], value: number) {
 type Props = {
   plan: Plan;
   ready?: number;
+  previous?: number;
+  pinned?: number[];
   selection: Set<number>;
   jump: { row: Position; play?: boolean };
   choose: (row: Position) => void;
 };
 
-export function RemixPlayer({ plan, ready, selection, jump, choose }: Props) {
+export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jump, choose }: Props) {
   const left = useRef<HTMLVideoElement>(null);
   const right = useRef<HTMLVideoElement>(null);
   const stop = useRef<number | undefined>(undefined);
@@ -50,7 +52,7 @@ export function RemixPlayer({ plan, ready, selection, jump, choose }: Props) {
     setUrls([]);
     setError("");
     setPlaying(false);
-    Promise.all([clipApi.detail(plan.source_id), clipApi.preview(plan.source_id, ctrl.signal),
+    Promise.all([clipApi.detail(plan.source_id), previous ? remix.preview(previous, ctrl.signal) : clipApi.preview(plan.source_id, ctrl.signal),
       ready ? remix.preview(ready, ctrl.signal) : null]).then(([source, original, changed]) => {
       if (ctrl.signal.aborted) return;
       if (source.version !== plan.version) throw new Error("原片已变化，请重新匹配");
@@ -63,7 +65,7 @@ export function RemixPlayer({ plan, ready, selection, jump, choose }: Props) {
       ctrl.abort();
       sources.forEach(url => URL.revokeObjectURL(url));
     };
-  }, [plan.source_id, plan.version, ready, retry]);
+  }, [plan.source_id, plan.version, ready, previous, retry]);
 
   function pause() {
     left.current?.pause();
@@ -91,9 +93,9 @@ export function RemixPlayer({ plan, ready, selection, jump, choose }: Props) {
 
   useEffect(() => {
     if (!urls.length) return;
-    seek(jump.play ? jump.row.start_ms - 600 : jump.row.start_ms + 0.1);
+    seek(jump.row.start_ms + 0.1);
     if (jump.play) {
-      stop.current = jump.row.end_ms + 600;
+      stop.current = jump.row.end_ms;
       play();
     }
   }, [jump, urls]);
@@ -135,7 +137,7 @@ export function RemixPlayer({ plan, ready, selection, jump, choose }: Props) {
             <button className="absolute inset-0" aria-label={(playing ? "暂停" : "播放") + (i ? "替换预览" : "原片")}
               onClick={() => playing ? pause() : play()}>
               <span className="absolute left-2 top-2 text-xs rounded-md py-1 px-2 bg-black/65 text-white">
-                {i ? (plan.trial ? "开发对照" : "新成片") : "原片"}
+                {i ? (plan.trial ? "开发对照" : "新成片") : previous ? "上版" : "原片"}
               </span>
             </button>
           </div>)}
@@ -144,8 +146,10 @@ export function RemixPlayer({ plan, ready, selection, jump, choose }: Props) {
       <div className="relative flex gap-px h-4 rounded overflow-hidden">
         {plan.positions.map(row => <button key={row.start_frame} title={shotLabel(row) + " · " + row.name}
           aria-label={"定位" + shotLabel(row)} style={{ flex: row.end_ms - row.start_ms }}
-          className={"min-w-0 hover:opacity-70 " + (selection.has(row.start_frame) ?
+          className={"min-w-0 hover:opacity-70 " + (pinned.includes(row.start_frame) ? "bg-amber-500" : selection.has(row.start_frame) ?
             "bg-[var(--accent-1)]" : "bg-[var(--border-strong)]")} onClick={() => choose(row)} />)}
+        <span className="absolute inset-y-0 w-0.5 bg-white ring-1 ring-black/70 pointer-events-none"
+          style={{ left: Math.min(99.8, ms/total*100) + "%" }} />
       </div>
       <input aria-label="播放位置" type="range" min={0} max={total} step="any" className="w-full block mt-1 accent-[var(--accent-1)]"
         disabled={!urls.length} value={Math.min(ms, total)} onChange={e => seek(Number(e.target.value))} />
