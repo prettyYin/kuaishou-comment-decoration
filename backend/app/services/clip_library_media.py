@@ -45,7 +45,7 @@ def clock(info):
             for p in [*info["frame_pts"], info["end_pts"]]]
 
 
-def verify(path, expected, sound):
+def verify(path, expected, sound, *, copied_seconds=None):
     info = engine._index(path)
     if info["frame_count"] != len(expected) - 1:
         raise ValueError("帧数与原片区间不符")
@@ -56,8 +56,9 @@ def verify(path, expected, sound):
     if sound:
         audio = next(s for s in engine._streams(path) if s["codec_type"] == "audio")
         tb = Fraction(audio["time_base"])
+        duration = copied_seconds if copied_seconds is not None else (expected[-1] - expected[0]) / 1000
         if (abs(audio.get("start_pts", 0) * tb) > .025
-                or abs(audio.get("duration_ts", 0) * tb - (expected[-1] - expected[0]) / 1000) > .025):
+                or abs(audio.get("duration_ts", 0) * tb - duration) > .025):
             raise ValueError("音轨时长或起点不符")
     return info
 

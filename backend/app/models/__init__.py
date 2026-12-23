@@ -13,7 +13,7 @@ from app.models.base import Base, BigIntFK, BigIntPK, BigIntType, MYSQL_TABLE_AR
 from app.models.clip_lab import ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload
 from app.models.clip_library import (
     ClipAsset, ClipAssetAction, ClipAssetGroup, ClipAssetMember, ClipAssetSearchTerm,
-    ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter,
+    ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter, ClipOutputUsage,
 )
 from app.models.live import (
     FeishuNotificationGroup,
@@ -78,6 +78,7 @@ __all__ = [
     "ClipLibraryMedia",
     "ClipNameAllocation",
     "ClipNameCounter",
+    "ClipOutputUsage",
     "ExternalCredential",
     "CredentialPoolItem",
     "KuaishouOAuthAccount",

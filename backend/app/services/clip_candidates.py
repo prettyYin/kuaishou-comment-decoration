@@ -127,12 +127,16 @@ class Pool:
 
 def plan(pool, targets):
     """Reserve the scarcest positions first. Targets are disjoint positions of one source."""
-    pending = [(t, pool.find(t, local=bool(t.profile.get("scene")))) for t in targets]
+    return allocate([pool.find(t, local=bool(t.profile.get("scene"))) for t in targets])
+
+
+def allocate(options, conflict=overlap):
+    """Preserve caller order while reserving scarce material first."""
     reserved, decisions = [], {}
-    for target, matches in sorted(pending, key=lambda row: len(row[1].choices)):
-        choice = next((v for v in matches.choices if not any(overlap(v, r) for r in reserved)), None)
+    for index, matches in sorted(enumerate(options), key=lambda row: len(row[1].choices)):
+        choice = next((v for v in matches.choices if not any(conflict(v, r) for r in reserved)), None)
         if choice:
             reserved.append(choice)
         reason = None if choice else matches.reason or "候选已分配给其他位置"
-        decisions[target.asset.id] = (choice, reason)
-    return [decisions[t.asset.id] for t in targets]
+        decisions[index] = (choice, reason)
+    return [decisions[i] for i in range(len(options))]

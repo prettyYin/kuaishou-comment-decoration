@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func, select
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from app.models.base import BigIntPK, BigIntType, Base, MYSQL_TABLE_ARGS, SoftDeleteMixin, TimestampMixin
 
@@ -39,6 +39,16 @@ class ClipLibraryMedia(Base, TimestampMixin):
     end_frame: Mapped[int]
 
 
+class ClipOutputUsage(Base):
+    """One credited placement in an exported movie, independent of download count."""
+    __tablename__ = "clip_output_usages"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    output_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_jobs.id"), primary_key=True)
+    start_frame: Mapped[int] = mapped_column(primary_key=True)
+    asset_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_assets.id"), index=True)
+
+
 class ClipAsset(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "clip_assets"
     __table_args__ = (
@@ -48,8 +58,12 @@ class ClipAsset(Base, TimestampMixin, SoftDeleteMixin):
         MYSQL_TABLE_ARGS,
     )
 
-    id: Mapped[BigIntPK]
+    id: Mapped[BigIntPK] = mapped_column()
     source_key: Mapped[str] = mapped_column(String(160), unique=True)
+    usage_count: Mapped[int] = column_property(
+        select(func.count()).where(ClipOutputUsage.asset_id == id)
+        .correlate_except(ClipOutputUsage).scalar_subquery()
+    )
     source_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_sources.id"))
     spu_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brand_spus.id"))
     revision_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("clip_revisions.id"))

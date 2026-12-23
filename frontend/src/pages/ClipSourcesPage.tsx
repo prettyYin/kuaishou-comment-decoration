@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ChevronLeft, ChevronRight, Clapperboard, Film, Library, Play, RefreshCw, Scissors, Search,
-  Settings2, SlidersHorizontal, Upload, X,
+  Replace, Settings2, SlidersHorizontal, Upload, X,
 } from "lucide-react";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { useClipUploads } from "@/components/ClipUploadQueue";
@@ -217,7 +217,8 @@ export function ClipSourcesPage() {
                 {developer && <td className="px-4 theme-text-muted text-xs">{!ready ? "—" : s.confirmed ? "已确认" : "待确认"}</td>}
                 <td className="px-4"><div className="text-xs">{new Date(s.created_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })}</div>
                   <div className="theme-text-muted text-xs mt-1">{s.creator_name}</div></td>
-                <td className="px-4">{ready ? developer ?
+                <td className="px-4">{ready && <Link className="inline-flex gap-1.5 items-center mr-4 font-medium theme-text-accent"
+                  to={"/clip-lab/remix/" + s.id}><Replace size={15} />换画面</Link>}{ready ? developer ?
                   <Link className="text-sm theme-text-accent inline-flex gap-1.5 items-center" to={"/clip-lab/review/" + s.id}><Scissors size={15} />校对切点</Link> :
                   <button className="theme-text-accent" onClick={() => setPreview(s)}>预览</button> :
                   s.status === "failed" && allowImport ? <button className="theme-text-accent" onClick={() => retry(s.id)}>重新分析</button> : "—"}</td>

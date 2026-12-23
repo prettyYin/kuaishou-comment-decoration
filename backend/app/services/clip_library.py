@@ -137,7 +137,8 @@ def _cover(pieces, start, end):
     return result
 
 
-def entries(source, revision, protected, labels, pieces, originals, errors):
+def entries(source, revision, protected, labels, pieces, originals, errors, *, timeline=False):
+    """The target timeline uses the same units even before their media is published."""
     bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
     barriers = {f for item in protected for f in (item.start_frame, item.end_frame)}
     units = actions.material_units(source, revision, barriers)
@@ -169,7 +170,7 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
             slices = _cover([original], start, end) if original else []
         else:
             slices = _cover(pieces, start, end)
-        if not slices:
+        if not slices and not timeline:
             if data.get("review_range") and any(p.start < end and p.end > start for p in pieces):
                 errors.append(f"第 {n} 镜原料区间 [{start},{end}) 尚未覆盖完整")
             continue
@@ -198,7 +199,7 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
                         slices[-1] = (piece, slices[-1][1], b)
                     else:
                         slices.append((piece, a, b))
-        if not slices:
+        if not slices and not timeline:
             return None
         if keywords:
             terms = [t for child in children for t in child.data.get("search_terms", [])]
@@ -219,7 +220,7 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
     apply_catalog(source, bounds, barriers, shots, result, folded)
     for item in protected:
         a, b = item.start_frame, item.end_frame
-        if a not in originals:
+        if a not in originals and not timeline:
             continue
         name = TAKE if item.kind == "one_take" else KOL
         children = []
@@ -231,7 +232,7 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
                 n = child.last + 1
         data = dict(name=name, category=[name], person=labels.get((a, b)))
         result.append(Entry(item.kind, item.first_shot, item.last_shot, a, b, data, True,
-                            [(originals[a], a, b)], children))
+                            [] if timeline else [(originals[a], a, b)], children))
     return result
 
 

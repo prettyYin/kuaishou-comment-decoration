@@ -23,7 +23,7 @@
 
 确认时核对答案与源片归属，冻结当前草稿的快照，只更新所选项目的指针。后续编辑从该快照派生草稿。若某处修改影响已确认的其他项目，记录复查区间，保留原答案。评估时固定当次读取的分项答案 ID。归档时禁止沿外键级联删除有引用的源片。软删除与同文件重传冲突时，仅在有权限并完成恢复后重新启用原记录。
 
-第七阶段在最初的 5 张剪辑表基础上增加 9 张[原料库表](../../backend/app/models/clip_library.py)，详见[基础迁移](../../backend/alembic/versions/b942a1d3e781_clip_library.py)和[多组检索迁移](../../backend/alembic/versions/c3718ae021fb_clip_asset_groups.py)。下表中的文稿独立表、数据集及裂变引用表留待后续阶段。现有口播仍从成片文稿读取。
+第七阶段在最初的 5 张剪辑表基础上增加 9 张[原料库表](../../backend/app/models/clip_library.py)，详见[基础迁移](../../backend/alembic/versions/b942a1d3e781_clip_library.py)和[多组检索迁移](../../backend/alembic/versions/c3718ae021fb_clip_asset_groups.py)。第八阶段增加[裂变引用表](../../backend/alembic/versions/da439c7af862_clip_output_usages.py)。文稿独立表和数据集留待后续阶段。现有口播仍从成片文稿读取。
 
 | 对象 | 设计 |
 |---|---|
@@ -37,7 +37,7 @@
 | `clip_name_counters` 和 `clip_name_allocations` | 按完整动作名计数。编号分配历史与原料主键分开，详见下文。 |
 | `clip_transcripts` | 以源片音频时间戳记录台词，区分人声和画面文案。成片、组和动作按时间交集读取，不为断句移动视觉切点。 |
 | `clip_dataset_members` | 记录数据集、冻结答案 ID、同源分组、训练或验收用途。禁止同源素材跨越同一次训练与验收。 |
-| `clip_output_usages` | 裂变成片生成成功后记录 output_id、placement_id 和 asset_id。相同输出及位置只能登记一次。按资产统计引用次数，不计原始爆款、检索、预览和失败导出。 |
+| `clip_output_usages` | 成功合成、校验并正式导出后登记。主键为 output_id（remix 任务 ID）与 start_frame（目标原片位置），按 asset_id 统计。开发对照、预览、失败和重复下载不增加引用。 |
 
 ## 2　Q52、Q64 的同名编号
 
@@ -77,6 +77,10 @@
 | `POST /uploads`、`GET /uploads/{id}` | 按批次项初始化上传、查询已接收块和到期时间。 |
 | `PUT /uploads/{id}/parts/{n}`、`POST /uploads/{id}/complete` | 幂等接收分块，按序合并、校验。命中历史时返回已有 source_id 与状态，否则创建成片和检测任务。 |
 | `GET /sources`、`GET /sources/{id}` | 商品内分页、来源信息、当前答案与运行状态。 |
+| `GET /sources/{id}/remix` | 已实现。返回完整位置、口播、匹配或保留原因、候选实际区间和速度、方案摘要 token。默认只选去字幕成品。trial=true 仅供开发标注人员核对带原字幕素材。 |
+| `POST /sources/{id}/remix` | 需读取与导出权限。请求体含 token、trial、starts（选中位置的原片起始帧）。服务端重算并核对方案，冻结实际取材和文件信息，写入 clip_jobs 的 remix 任务。无匹配或空选择不生成。 |
+| `GET /sources/{id}/remixes`、`GET /remixes/{job_id}` | 最近任务编号和单个任务状态。结果包括冻结方案、输出帧数、正式导出状态。服务端私有媒体键不返回。 |
+| `GET /remixes/{job_id}/preview`、`POST /remixes/{job_id}/exports` | 分别获取对照代理和原尺寸 MP4。服务端检查品牌、商品、修订、文稿与文件，输入失效返回 409。导出权限单独检查。 |
 | `POST /sources/{id}/media-session`、`GET /sources/{id}/preview` | 申请媒体会话、分段播放。 |
 | `GET /sources/{id}/frames/{n}` | 返回带实际帧号和时间戳的图像。校验越界请求。 |
 | `POST /sources/{id}/jobs`、`GET /jobs/{id}` | 显式重跑、按阶段重试、查询进度和错误。重新分析不自动替换已确认结果。 |

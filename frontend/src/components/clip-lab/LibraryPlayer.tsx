@@ -13,7 +13,7 @@ export function duration(item: Asset) {
   return sec < 60 ? sec.toFixed(2) + " 秒" : Math.floor(sec / 60) + ":" + (sec % 60).toFixed(2).padStart(5, "0");
 }
 
-export function shotLabel(item: Asset) {
+export function shotLabel(item: Pick<Asset, "first_shot" | "last_shot">) {
   return "第 " + item.first_shot + (item.first_shot === item.last_shot ? "" : "～" + item.last_shot) + " 镜";
 }
 

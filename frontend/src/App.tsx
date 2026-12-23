@@ -14,6 +14,7 @@ import { BrandsSpuPage } from "@/pages/BrandsSpuPage";
 import { CommentLibraryPage } from "@/pages/CommentLibraryPage";
 import { ClipSourcesPage } from "@/pages/ClipSourcesPage";
 import { ClipLibraryPage } from "@/pages/ClipLibraryPage";
+import { ClipRemixPage } from "@/pages/ClipRemixPage";
 import { ClipReviewPage } from "@/pages/ClipReviewPage";
 import { CreatorVisibilityPage } from "@/pages/CreatorVisibilityPage";
 import { DashboardPage } from "@/pages/DashboardPage";
@@ -71,6 +72,9 @@ export function App() {
                 } />
                 <Route path="clip-lab/review/:sourceId" element={
                   <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipReviewRoute /></RequirePermission>
+                } />
+                <Route path="clip-lab/remix/:sourceId/:jobId?" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipRemixPage /></RequirePermission>
                 } />
                 <Route
                   path="live"

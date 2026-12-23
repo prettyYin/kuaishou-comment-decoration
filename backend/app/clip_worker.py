@@ -30,7 +30,7 @@ from app.services.clip_thumbnails import ensure_thumbnails
 
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=45)
-SUPPORTED_JOBS = ("analyze", "export", "recommend", "script", "mediakit", "originals")
+SUPPORTED_JOBS = ("analyze", "export", "recommend", "script", "mediakit", "originals", "remix")
 
 
 def _auto_group(db, source: ClipSource, revision: ClipRevision) -> None:
@@ -195,6 +195,11 @@ def _execute(job_id: int, attempt: int) -> dict:
                     job.result.get("protected", []) != [[s.start_frame, s.end_frame] for s in keep]):
                 raise ValueError("原片保留范围已变化，未上传视频")
         db.expunge_all()
+
+    if job.kind == "remix":
+        from app.services.clip_remix_media import process
+
+        return process(job_id, progress)
 
     if job.kind == "originals":
         return clip_originals.publish(source, revision, job.result, progress)

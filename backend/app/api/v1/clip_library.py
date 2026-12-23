@@ -50,7 +50,7 @@ def _one(db, user, asset_id):
 
 def _item(asset, source):
     return LibraryItem(
-        id=asset.id, source_id=source.id, original_name=source.original_name,
+        id=asset.id, source_id=source.id, original_name=source.original_name, usage_count=asset.usage_count,
         original=asset.original, kind=asset.kind, display_name=asset.display_name,
         category=asset.category, subtype=asset.subtype, person=asset.person,
         duration_ms=asset.duration_ms, first_shot=asset.first_shot, last_shot=asset.last_shot,
