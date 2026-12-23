@@ -43,6 +43,9 @@ export interface Related {
 
 export interface LibraryImport {
   id: number;
+  source_id: number;
+  stage: "analysis" | "catalog";
+  can_review: boolean;
   original_name: string;
   status: "queued" | "processing" | "failed" | "partial" | "ready";
   count: number;
@@ -54,7 +57,7 @@ const base = "/api/v1/clip-lab/assets";
 export const library = {
   list: (params: Record<string, string | number | undefined>, signal: AbortSignal) =>
     apiRequest<PaginatedResponse<Asset>>(base, { params, signal }),
-  imports: (params: Record<string, number | undefined>, signal: AbortSignal) =>
+  imports: (params: Record<string, number | string | undefined>, signal: AbortSignal) =>
     apiRequest<LibraryImport[]>(base + "/imports", { params, signal }),
   retry: (ids: number[]) => api.post<{ queued: number }>(base + "/imports/retry", { ids }),
   detail: (item: Asset, search: string, signal: AbortSignal) =>

@@ -25,6 +25,7 @@ export interface ClipSource {
   confirmed: boolean
 }
 export interface ClipDetail extends ClipSource {
+  can_review: boolean
   engine: string
   script_enabled: boolean
   clean_enabled: boolean
@@ -224,8 +225,8 @@ export const clipApi = {
   exportStatus: (id: number) => api.get<ClipExport>(`${path}/exports/${id}`),
   downloadExport: (id: number) => binary(`${path}/exports/${id}/download`),
   retry: (id: number) => api.post(`${source(id)}/retry`),
-  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File) =>
-    api.post<UploadProgress>(`${path}/uploads`, { brand_id, spu_id, batch_id, filename: file.name, size_bytes: file.size }),
+  beginUpload: (brand_id: number, spu_id: number, batch_id: string, file: File, destination: "benchmark" | "material") =>
+    api.post<UploadProgress>(`${path}/uploads`, { brand_id, spu_id, batch_id, destination, filename: file.name, size_bytes: file.size }),
   progress: (id: number) => api.get<UploadProgress>(`${path}/uploads/${id}`),
   uploadPart(id: number, n: number, blob: Blob) {
     const body = new FormData();

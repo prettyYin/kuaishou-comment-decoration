@@ -2,6 +2,12 @@
 
 [返回设计总览](README.md)　｜　[查看标注样例](example.json)　｜　[原料库决策 Q1～Q119](library-decisions.md)
 
+## 原片与原料分别导入
+
+- [迁移 e073bb971c48](../../backend/alembic/versions/e073bb971c48_clip_import_destination.py) 为上传和来源增加 `destination`。创建上传时传 `benchmark`（默认，对标视频）或 `material`（原料视频）。同一商品在各自库内按文件摘要去重，跨库独立保存切点，同文件不可作为自己的替换来源。历史来源保留 `legacy`，继续使用原有媒体、标注和编号。
+- `GET /api/v1/clip-lab/assets/imports` 支持商品、品牌、批次和分页。每行的 `stage` 为 `analysis` 或 `catalog`。切割失败用 `source_id` 重试分析，入库失败用记录 `id` 重试入库。切割成功即允许有权用户按 `source_id` 校对整条原料视频。
+- 原料导入者可保存自己的切点，有标注权限的用户可在授权品牌范围内校对。开发者分组标注仍沿用原有权限。切点保存沿用版本冲突检查，旧版本任务不能覆盖新结果。新原料使用本机 OCR 和 ProPainter，原片库新上传不进入原料扫描队列。
+
 下表均为新增设计。按照原站 [模型基类](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/models/base.py) 使用 SQLAlchemy 2 的 `Mapped` 和 `mapped_column`、跨库 `BigIntPK` 与 `BigIntType`、UTC 时间戳、显式外键名及 `MYSQL_TABLE_ARGS`。可归档业务对象采用 `SoftDeleteMixin`，计数器与不可变标注记录保留。用 Alembic 引入增量迁移，并在 [模型入口](https://github.com/prettyYin/kuaishou-comment-decoration/blob/b06e1bbe7fa159d35dd3bbd1587f6396613d248e/backend/app/models/__init__.py) 注册。实际开发前重新核对上游迁移链。先用 SQLite 空库和已有数据副本测试，再在 MySQL 验证。主键仅用于内部关联。
 
 ## 1　原片和标注

@@ -20,7 +20,7 @@ from app.api.deps import (
     get_db, is_super_admin, require_permissions,
 )
 from app.config import settings
-from app.core.rbac import is_admin_or_super
+from app.core.rbac import is_admin_or_super, user_has_permissions
 from app.models import (
     Brand, BrandSpu, ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload, User, utcnow_naive,
 )
@@ -76,6 +76,7 @@ def _upload(db: Session, user: User, upload_id: int) -> ClipUpload:
 def begin_upload(payload: ClipUploadIn, user: Importer, db: DB) -> ClipUploadOut:
     _check_product(db, user, payload.brand_id, payload.spu_id)
     item = ClipUpload(
+        destination=payload.destination,
         brand_id=payload.brand_id, spu_id=payload.spu_id, created_by=user.id,
         original_name=payload.filename, batch_id=payload.batch_id,
         size_bytes=payload.size_bytes, upload_key=uuid4().hex,
@@ -144,7 +145,7 @@ def _summary(row) -> ClipSourceOut:
 
 @router.get("/filters")
 def filters(db: DB, user: Reader) -> ClipFilters:
-    visible = _sources(db, user).where(ClipSource.removed_at.is_(None))
+    visible = _sources(db, user).where(ClipSource.removed_at.is_(None), ClipSource.destination != "material")
     authors = visible.with_only_columns(ClipSource.created_by, User.display_name).distinct().order_by(User.display_name)
     batches = (
         select(ClipUpload.batch_id, func.min(ClipUpload.created_at), func.count(ClipUpload.source_id.distinct()))
@@ -168,7 +169,7 @@ def sources(
     status: ClipStatus | None = None, batch_id: str | None = None, created_by: int | None = None,
     date_from: date | None = None, date_to: date | None = None,
 ) -> ClipList:
-    stmt = _sources(db, user, brand_id).where(ClipSource.removed_at.is_(None))
+    stmt = _sources(db, user, brand_id).where(ClipSource.removed_at.is_(None), ClipSource.destination != "material")
     if spu_id is not None:
         stmt = stmt.where(ClipSource.spu_id == spu_id)
     if search and search.strip():
@@ -203,7 +204,8 @@ def _check_removal(user, ids, rows):
 @router.post("/sources/delete")
 def remove_sources(payload: ClipDelete, db: DB, user: Importer):
     ids = set(payload.ids)
-    rows = db.execute(_sources(db, user).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None))).all()
+    rows = db.execute(_sources(db, user).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None),
+                                            ClipSource.destination != "material")).all()
     _check_removal(user, ids, rows)
     changed = db.execute(update(ClipSource).where(ClipSource.id.in_(ids), ClipSource.removed_at.is_(None),
                          ClipSource.deleted_at.is_(None)).values(removed_at=utcnow_naive()))
@@ -232,7 +234,8 @@ def detail(source_id: int, db: DB, user: Reader) -> ClipDetail:
         **_summary(row).model_dump(), frame_times_ms=times, version=source.version,
         cuts=revision.cuts if revision else [], original_cuts=original or [],
         confirmed_cuts=confirmed, engine=(source.stream_info or {}).get("engine", ""),
-        script_enabled=settings.CLIP_SCRIPTS, clean_enabled=settings.CLIP_CLEAN,
+        script_enabled=settings.CLIP_SCRIPTS, clean_enabled=settings.CLIP_CLEAN and source.destination != "material",
+        can_review=can_review(user, source),
     )
 
 
@@ -296,10 +299,10 @@ def frame(source_id: int, n: int, db: DB, user: Reader) -> Response:
 
 
 @router.patch("/sources/{source_id}/cuts")
-def save_cuts(source_id: int, payload: ClipCutsIn, db: DB, user: Editor) -> ClipDetail:
-    if not settings.CLIP_LAB_DEV:
-        raise HTTPException(403, "当前未启用开发标注")
+def save_cuts(source_id: int, payload: ClipCutsIn, db: DB, user: Reader) -> ClipDetail:
     source = _one(db, user, source_id, ready=True)[0]
+    if not can_review(user, source):
+        raise HTTPException(403, "无权校对此视频")
     bounds = [0, *payload.cuts, source.stream_info["frame_count"]]
     if any(start >= end for start, end in zip(bounds, bounds[1:])):
         raise HTTPException(422, "切点须严格递增且位于首帧和片尾之间")
@@ -315,9 +318,29 @@ def save_cuts(source_id: int, payload: ClipCutsIn, db: DB, user: Editor) -> Clip
         kind="confirmed" if payload.confirm else "draft", cuts=payload.cuts,
     )
     db.add(revision)
+    if source.destination == "material":
+        from app.services.clip_library_jobs import schedule
+        db.flush()
+        # The importer can adjust cuts while speech analysis is still queued.
+        # Coalesce autosaves and group against the final physical boundaries.
+        group = originals.latest_group_job(db, source_id)
+        if group and db.get(ClipRevision, group.revision_id).cuts != payload.cuts:
+            pending = db.execute(update(ClipJob).where(
+                ClipJob.id == group.id, ClipJob.status == "queued").values(revision_id=revision.id))
+            if not pending.rowcount and settings.CLIP_RECOMMENDATIONS:
+                db.add(ClipJob(source_id=source_id, kind="recommend", revision_id=revision.id,
+                               created_by=user.id))
+        schedule(db, source, revision)
     originals.enqueue(db, source, revision)
     db.commit()
     return detail(source_id, db, user)
+
+
+def can_review(user, source):
+    if source.destination == "material":
+        return (user_has_permissions(user, ("clip_lab:annotate",)) or
+                (source.created_by == user.id and user_has_permissions(user, ("clip_lab:import",))))
+    return settings.CLIP_LAB_DEV and user_has_permissions(user, ("clip_lab:annotate",))
 
 
 def _script_job(db: Session, user: User, source_id: int):

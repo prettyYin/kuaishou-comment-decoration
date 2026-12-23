@@ -42,8 +42,9 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 }
 
 function ClipReviewRoute() {
-  const { user } = useAuth();
-  return user?.clip_lab_dev ? <ClipReviewPage /> : <Navigate to="/clip-lab/sources" replace />;
+  const { can } = useAuth();
+  return can(PERMS.CLIP_LAB_IMPORT) || can(PERMS.CLIP_LAB_ANNOTATE)
+    ? <ClipReviewPage /> : <Navigate to="/clip-lab/library" replace />;
 }
 
 export function App() {

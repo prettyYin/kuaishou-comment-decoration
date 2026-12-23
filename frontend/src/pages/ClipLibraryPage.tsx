@@ -1,9 +1,12 @@
+import { useClipUploads } from "@/components/ClipUploadQueue";
+import { ImportProgress, SourceImport } from "@/components/clip-lab/SourceImport";
+import { clipApi } from "@/lib/clipLab";
 import { useCatalogDelete } from "@/components/clip-lab/useCatalogDelete";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft, ChevronLeft, ChevronRight, Clapperboard, Inbox, Layers, ListChecks,
-  LoaderCircle, Play, RefreshCw, Search, X,
+  LoaderCircle, Play, Upload, RefreshCw, Search, X,
 } from "lucide-react";
 import { BrandSpuFilterBar } from "@/components/BrandSpuFilterBar";
 import { Modal } from "@/components/Modal";
@@ -12,7 +15,7 @@ import { AssetMedia, DownloadAsset, LibraryPlayer, duration } from "@/components
 import { library, type Asset, type LibraryImport } from "@/lib/clipLibrary";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import type { PaginatedResponse } from "@/types/api";
+import type { BrandTreeItem, PaginatedResponse } from "@/types/api";
 
 const categories = ["全部原料", "使用演示", "爆款美好妆造", "产品质地展示", "产品展示", "功效测试",
   "妆效展示", "痛点展示", "效果对比", "彩妆演示", "校色原理", "人物讲解", "情绪与态度", "开场引导",
@@ -71,7 +74,13 @@ export function ClipLibraryPage() {
   const [refresh, setRefresh] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const { showToast } = useToast();
-  const { can } = useAuth();
+  const [tree, setTree] = useState<BrandTreeItem[]>([]);
+  const { can, user } = useAuth();
+  const { batch, busy: uploading } = useClipUploads();
+  const uploaded = batch?.destination === "material"
+    ? batch.items.filter(item => item.state === "done" || item.state === "duplicate").length : 0;
+  const [files, setFiles] = useState<File[] | null>(null);
+  const [batchId, setBatchId] = useState<string>();
   const allowRetry = can(PERMS.CLIP_LAB_IMPORT);
   const failed = imports.filter(retryable);
   const active = imports.filter(busy);
@@ -95,7 +104,7 @@ export function ClipLibraryPage() {
         const [res, records] = await Promise.all([
           library.list({ ...scope, page: filter.page, search: filter.search.trim(), source_id: filter.source,
             category: filter.category, subtype: filter.subtype }, signal),
-          library.imports({ ...scope, page: importsPage }, signal),
+          library.imports({ ...scope, page: importsPage, batch_id: batchId }, signal),
         ]);
         if (signal.aborted) return;
         if (!res.items.length && filter.page > 1) {
@@ -112,18 +121,26 @@ export function ClipLibraryPage() {
     }
     timer = window.setTimeout(load, filter.search ? 230 : 0);
     return () => { ctrl.abort(); window.clearTimeout(timer); };
-  }, [filter, importsPage, refresh]);
-  async function retry(ids: number[]) {
+  }, [filter, importsPage, refresh, uploaded, batchId]);
+  async function retry(rows: LibraryImport[]) {
     setRetrying(true);
     try {
-      const { queued } = await library.retry(ids);
+      const ids = rows.filter(row => row.stage === "catalog").map(row => row.id);
+      let queued = ids.length ? (await library.retry(ids)).queued : 0;
+      for (const row of rows) if (row.stage === "analysis") {
+        await clipApi.retry(row.source_id);
+        queued++;
+      }
       showToast("已重新排队 " + queued + " 条入库任务", "success");
       reload();
     } catch (e) { showToast(e instanceof Error ? e.message : "重试失败", "error"); }
     finally { setRetrying(false); }
   }
 
-  return <div className="space-y-5 theme-text-main">
+  return <div className="space-y-5 theme-text-main" onDragOver={e => e.preventDefault()} onDrop={e => {
+    e.preventDefault();
+    if (allowRetry && !uploading && !files && e.dataTransfer.files.length) setFiles(Array.from(e.dataTransfer.files));
+  }}>
     <header className="flex flex-wrap items-center gap-4 justify-between">
       <div>
         <h1 className="font-bold text-2xl">原料库</h1>
@@ -137,11 +154,22 @@ export function ClipLibraryPage() {
           {failed.length > 0 ? <span className="badge-amber rounded-md px-1.5 text-xs">{failed.length} 异常</span> :
             active.length > 0 ? <LoaderCircle className="animate-spin" size={14} /> : null}
         </button>
+        {allowRetry && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-4 h-10 disabled:opacity-50"
+          disabled={uploading} onClick={() => setFiles([])}><Upload size={16} />{uploading ? "正在上传" : "导入原料视频"}</button>}
       </div>
     </header>
-    <BrandSpuFilterBar brandId={filter.brand} spuId={filter.spu} onChange={(brand, spu) => {
+    <BrandSpuFilterBar onTreeLoaded={setTree} brandId={filter.brand} spuId={filter.spu} onChange={(brand, spu) => {
       setImportsPage(1); setImports([]); update({ brand, spu, source: undefined, name: "" });
     }} />
+    <ImportProgress material onFilter={id => {
+      setBatchId(id); setImportsPage(1); setImports([]); setPanel(true);
+      if (batch) setFilter({ ...initial, brand: batch.brandId, spu: batch.spuId });
+    }} />
+    {files && <SourceImport material tree={tree} initialFiles={files} selectedBrand={filter.brand} selectedSpu={filter.spu}
+      memoryKey={"clip-lab:last-material-spu:" + user?.id} onClose={() => setFiles(null)}
+      onSubmit={(brand, spu) => {
+        setImportsPage(1); setImports([]); setFilter({ ...initial, brand, spu }); setFiles(null);
+      }} />}
     <section className="space-y-4">
       <div className="flex gap-2 flex-wrap items-center">
         <h2 className="mr-auto text-base font-semibold inline-flex items-center gap-2">
@@ -184,7 +212,7 @@ export function ClipLibraryPage() {
             <button className="theme-text-accent text-sm mt-2" onClick={() => update({ ...initial, brand: filter.brand, spu: filter.spu })}>查看全部原料</button>
           </> : <>
             <h3 className="font-medium">暂无可用原料</h3>
-            <p className="text-sm theme-text-muted mt-2">整段原片和去字幕成品就绪后会自动入库。</p>
+            <p className="text-sm theme-text-muted mt-2">导入视频后自动切割并入库，可在入库记录中校对切点。</p>
           </>}
         </div> :
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -198,18 +226,21 @@ export function ClipLibraryPage() {
       </div>}
     </section>
     {selected && <LibraryPlayer initial={selected} search={filter.search} close={() => setSelected(undefined)} remove={deletion.single} />}
-    {panel && <Modal open onClose={() => { setPanel(false); setImportsPage(1); }} title="入库记录"
-      subtitle="按成片汇总当前批次的处理结果。重试只检查本机文件，不会提交去字幕任务。">
+    {panel && <Modal open onClose={() => { setPanel(false); setBatchId(undefined); setImportsPage(1); }} title={batchId ? "本批入库记录" : "入库记录"}
+      subtitle="视频切割后自动入库。需要调整时，可校对整条视频的切点，保存后自动更新原料。">
       {allowRetry && failed.length > 0 && <button className={button} disabled={retrying}
-        onClick={() => retry(failed.map(r => r.id))}>重试本页异常项（{failed.length}）</button>}
+        onClick={() => retry(failed)}>重试本页异常项（{failed.length}）</button>}
       {!imports.length && <p className="my-5 text-sm theme-text-muted">暂无入库记录</p>}
-      {imports.map(row => <div key={row.id} className="py-4 border-b border-[var(--border-subtle)] last:border-0">
+      {imports.map(row => <div key={row.stage + row.id} className="py-4 border-b border-[var(--border-subtle)] last:border-0">
         <p className="break-all text-sm font-medium">{row.original_name}</p>
-        <div className="flex gap-2 items-center mt-2 text-xs">
+        <div className="flex flex-wrap gap-2 items-center mt-2 text-xs">
           <span className={(retryable(row) ? "badge-amber" : row.status === "ready" ? "badge-emerald" : "badge-slate") + " rounded-md px-2 py-1"}>
-            {states[row.status]} {busy(row) && row.progress + "%"}</span>
-          <span className="theme-text-muted">已收录 {row.count} 条（含子镜）</span>
-          {allowRetry && retryable(row) && <button disabled={retrying} className="ml-auto theme-text-accent" onClick={() => retry([row.id])}>重试</button>}
+            {row.stage === "analysis" ? (row.status === "failed" ? "切割失败" : row.status === "queued" ? "等待切割" : "自动切割中")
+              : states[row.status]} {busy(row) && row.progress + "%"}</span>
+          {row.stage === "catalog" && !busy(row) && <span className="theme-text-muted">已收录 {row.count} 条（含子镜）</span>}
+          {row.can_review && <Link className="ml-auto theme-text-accent hover:underline"
+            to={"/clip-lab/review/" + row.source_id}>校对切点</Link>}
+          {allowRetry && retryable(row) && <button disabled={retrying} className="ml-auto theme-text-accent" onClick={() => retry([row])}>重试</button>}
         </div>
         {row.errors.map((msg, i) => <p key={i} className="mt-2 text-xs theme-text-muted">{msg}</p>)}
       </div>)}

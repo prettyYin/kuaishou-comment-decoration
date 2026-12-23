@@ -132,6 +132,8 @@ def _asset_identity(a):
 class Inputs:
     """Scope all reads to the already authorised source product, including worker rechecks."""
     def __init__(self, db, source, asset_ids=None):
+        if source.destination == "material":
+            raise ValueError("请从原片库选择对标视频")
         self.db = db
         self.main = movie(db, source)
         self.movies = {source.id: self.main}
@@ -139,6 +141,8 @@ class Inputs:
                 .join(ClipRevision, ClipRevision.id == ClipAsset.revision_id)
                 .where(ClipAsset.spu_id == source.spu_id, ClipSource.spu_id == source.spu_id,
                        ClipSource.brand_id == source.brand_id, ClipSource.deleted_at.is_(None),
+                       ClipSource.destination != "benchmark",
+                       (ClipSource.id == source.id) | (ClipSource.content_sha256 != source.content_sha256),
                        ClipRevision.source_id == ClipSource.id, ClipRevision.version == ClipSource.version,
                        ClipAsset.active.is_(True), ClipAsset.deleted_at.is_(None),
                        ClipAsset.kind.in_(("shot", "demo", "part"))))

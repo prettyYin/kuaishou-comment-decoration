@@ -289,6 +289,9 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             db.add(revision)
             db.flush()
             _auto_group(db, source, revision)
+            if source.destination == "material":
+                from app.services.clip_library_jobs import schedule
+                schedule(db, source, revision)
             if settings.CLIP_SCRIPTS:
                 db.add(ClipJob(source_id=source.id, kind="script", created_by=job.created_by))
             # Uploads to MediaKit require an explicit request for a specific scope.

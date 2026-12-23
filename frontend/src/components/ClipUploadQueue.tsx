@@ -12,6 +12,7 @@ interface Item {
 }
 
 interface Batch {
+  destination: "benchmark" | "material";
   id: string;
   product: string;
   spuId: number;
@@ -22,7 +23,7 @@ interface Batch {
 interface Queue {
   batch: Batch | null;
   busy: boolean;
-  submit: (files: File[], brandId: number, spuId: number, product: string) => string;
+  submit: (files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"]) => string;
   cancel: (index: number) => void;
   retry: (index: number) => void;
   dismiss: () => void;
@@ -68,7 +69,7 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
         try {
           const upload = item.uploadId
             ? await clipApi.progress(item.uploadId)
-            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file);
+            : await clipApi.beginUpload(value.brandId, value.spuId, value.id, item.file, value.destination);
           item.uploadId = upload.upload_id;
           const received = new Set(upload.received);
           const count = Math.ceil(item.file.size / upload.chunk_size);
@@ -103,10 +104,10 @@ export function ClipUploadQueue({ children }: { children: ReactNode }) {
       setBusy(false);
     }
   }
-  function submit(files: File[], brandId: number, spuId: number, product: string) {
+  function submit(files: File[], brandId: number, spuId: number, product: string, destination: Batch["destination"]) {
     if (running.current) throw new Error("上批文件仍在上传");
     const value: Batch = {
-      id: crypto.randomUUID(), brandId, spuId, product,
+      id: crypto.randomUUID(), brandId, spuId, product, destination,
       items: files.map(file => ({ file, percent: 0, state: "pending" })),
     };
     active.current = value;

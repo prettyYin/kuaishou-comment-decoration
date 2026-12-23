@@ -133,13 +133,14 @@ def finish_upload(db: Session, upload: ClipUpload) -> ClipUploaded:
     db.commit()  # No database locks while streaming potentially large files.
     try:
         sha = _merge(upload, staged)
-        existing = select(ClipSource).where(
-            ClipSource.spu_id == upload.spu_id, ClipSource.content_sha256 == sha
-        )
+        existing = select(ClipSource).where(ClipSource.spu_id == upload.spu_id,
+            ClipSource.content_sha256 == sha, ClipSource.destination.in_(
+                ("benchmark", "legacy") if upload.destination == "benchmark" else ("material",)))
         source = db.scalar(existing)
         duplicate = source is not None
         if not source:
             source = ClipSource(
+                destination=upload.destination,
                 brand_id=upload.brand_id,
                 spu_id=upload.spu_id,
                 original_name=upload.original_name,

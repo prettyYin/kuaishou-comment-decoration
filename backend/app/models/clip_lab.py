@@ -13,7 +13,7 @@ from app.models.base import Base, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, SoftDe
 class ClipSource(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "clip_sources"
     __table_args__ = (
-        UniqueConstraint("spu_id", "content_sha256", name="uq_clip_sources_product_hash"),
+        UniqueConstraint("spu_id", "destination", "content_sha256", name="uq_clip_sources_destination"),
         Index("ix_clip_sources_brand_created", "brand_id", "created_at"),
         MYSQL_TABLE_ARGS,
     )
@@ -24,6 +24,7 @@ class ClipSource(Base, TimestampMixin, SoftDeleteMixin):
     created_by: Mapped[int] = mapped_column(BigIntType, ForeignKey("users.id"))
     original_name: Mapped[str] = mapped_column(String(255))
     content_sha256: Mapped[str] = mapped_column(String(64))
+    destination: Mapped[str] = mapped_column(String(12), default="legacy", server_default="legacy")
     size_bytes: Mapped[int] = mapped_column(BigIntType)
     storage_key: Mapped[str] = mapped_column(String(180))
     stream_info: Mapped[dict | None] = mapped_column(JSON)
@@ -39,6 +40,7 @@ class ClipUpload(Base, TimestampMixin):
 
     id: Mapped[BigIntPK]
     batch_id: Mapped[str] = mapped_column(String(64), index=True)
+    destination: Mapped[str] = mapped_column(String(12), default="benchmark", server_default="benchmark")
     upload_key: Mapped[str] = mapped_column(String(32))
     brand_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brands.id"))
     spu_id: Mapped[int] = mapped_column(BigIntType, ForeignKey("brand_spus.id"))

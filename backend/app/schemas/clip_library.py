@@ -72,6 +72,9 @@ class LibraryRelated(BaseModel):
 
 class LibraryImportItem(BaseModel):
     id: int
+    source_id: int
+    stage: Literal["analysis", "catalog"]
+    can_review: bool
     original_name: str
     status: str
     count: int

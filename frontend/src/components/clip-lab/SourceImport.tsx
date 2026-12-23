@@ -20,14 +20,14 @@ function problem(file: File) {
 }
 
 const captions = {
-  pending: "待上传", running: "上传中", done: "已导入", duplicate: "已关联历史成片",
+  pending: "待上传", running: "上传中", done: "已导入", duplicate: "已复用已有视频",
   error: "上传失败", cancelled: "已取消",
 };
 
-export function ImportProgress({ onFilter }: { onFilter: (batchId: string) => void }) {
+export function ImportProgress({ onFilter, material = false }: { onFilter: (batchId: string) => void; material?: boolean }) {
   const { batch, busy, dismiss, retry, cancel } = useClipUploads();
   const [expanded, setExpanded] = useState<boolean>();
-  if (!batch) return null;
+  if (!batch || (batch.destination === "material") !== material) return null;
   const resolved = batch.items.filter(item => item.state === "done" || item.state === "duplicate");
   const errors = batch.items.filter(item => item.state === "error").length;
   const percent = batch.items.reduce((sum, item) => sum + item.percent, 0) / batch.items.length;
@@ -36,12 +36,14 @@ export function ImportProgress({ onFilter }: { onFilter: (batchId: string) => vo
     <div className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
       <button className="flex gap-2 items-center" aria-expanded={visible} onClick={() => setExpanded(!visible)}>
         <FolderUp size={17} className="theme-text-accent" />
-        {batch.product} · {busy ? "上传中" : "导入结束"}
+        {batch.product} · {busy ? "上传中" : material ? "上传结束" : "导入结束"}
         <span className="theme-text-muted tabular-nums">{resolved.length} / {batch.items.length} 条</span>
         {errors > 0 && <span className="text-[var(--badge-rose-text)]">{errors} 条失败</span>}
         <ChevronDown size={15} className={visible ? "rotate-180" : ""} />
       </button>
-      <button className="ml-auto text-xs theme-text-accent" onClick={() => onFilter(batch.id)}>查看本批</button>
+      <button className="ml-auto text-xs theme-text-accent" onClick={() => onFilter(batch.id)}>
+        {material ? "查看进度与校对" : "查看本批"}
+      </button>
       {!busy && <button className="theme-text-muted" aria-label="关闭批次明细" onClick={dismiss}><X size={16} /></button>}
     </div>
     {busy && <div className="h-1 bg-[var(--surface-alt)]"><div className="h-full bg-[var(--accent-1)] transition-all" style={{ width: percent + "%" }} /></div>}
@@ -59,6 +61,7 @@ export function ImportProgress({ onFilter }: { onFilter: (batchId: string) => vo
 }
 
 interface ImportProps {
+  material?: boolean;
   tree: BrandTreeItem[];
   selectedBrand: number | null;
   selectedSpu: number | null;
@@ -68,7 +71,7 @@ interface ImportProps {
   onSubmit: (brand: number, spu: number) => void;
 }
 
-export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, initialFiles, onClose, onSubmit }: ImportProps) {
+export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, initialFiles, onClose, onSubmit, material = false }: ImportProps) {
   const { submit, busy } = useClipUploads();
   const { showToast } = useToast();
   const picker = useRef<HTMLInputElement>(null);
@@ -92,11 +95,11 @@ export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, init
       return;
     }
     const { brand, spu } = product;
-    submit(files, brand.id, spu.id, spu.name);
+    submit(files, brand.id, spu.id, spu.name, material ? "material" : "benchmark");
     localStorage.setItem(memoryKey, String(spu.id));
     onSubmit(brand.id, spu.id);
   }
-  return <Modal open onClose={onClose} title="批量导入成片" subtitle="为本批文件选择商品。已导入过的同一文件会关联到历史结果。">
+  return <Modal open onClose={onClose} title={material ? "导入原料视频" : "导入对标视频"}>
     <label className="block text-sm font-medium">品牌与商品
       <select className="theme-select w-full mt-2 px-3 py-2.5 rounded-xl" value={productId} onChange={e => setProductId(Number(e.target.value))}>
         <option value={0}>{products.length ? "请选择商品" : "暂无可用商品，请在品牌管理中添加商品"}</option>
@@ -115,7 +118,7 @@ export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, init
         (dragging ? "border-[var(--accent-1)] bg-[var(--surface-hover)]" : "border-[var(--border-strong)]")}>
       <UploadCloud size={25} className="theme-text-accent" />
       <span className="text-sm">拖放视频到这里，或<span className="theme-text-accent">选择本机文件</span></span>
-      <span className="text-xs theme-text-muted">支持多选 MP4、MOV、MKV、WebM 等视频</span>
+      <span className="text-xs theme-text-muted">{material ? "可多选 · 自动切割和入库，可在入库记录中校对" : "可多选 · 分析完成后即可一键生成"}</span>
     </button>
     {files.length > 0 && <>
       <div className="flex justify-between text-xs theme-text-muted mb-1">

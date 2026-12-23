@@ -16,12 +16,20 @@ from app.models import (
     ClipGroupLabel, ClipJob, ClipLibraryImport as Import, ClipLibraryMedia,
     ClipRevision, ClipSource, utcnow_naive,
 )
-from app.services import clip_actions, clip_engine, clip_library, clip_originals
+from app.services import clip_actions, clip_engine, clip_library, clip_material_ingest, clip_originals
 from app.services.clip_lab_storage import media_path
 from app.services.clip_library_media import SHOT_JOB, checked_piece, clean_files, clean_root, clock, shot_file, stamp
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(seconds=60)
+
+
+def schedule(db, source, revision):
+    """A cut revision supersedes any work still running for this upload."""
+    db.execute(update(Import).where(Import.source_id == source.id,
+               Import.status.in_(("queued", "processing", "partial", "failed")))
+               .values(status="superseded", lease_until=None))
+    db.add(Import(source_id=source.id, revision_id=revision.id, fingerprint="pending"))
 
 
 def _stamp(path):
@@ -76,6 +84,8 @@ def discover():
         pairs = db.execute(select(ClipSource, ClipRevision).join(
             ClipRevision, ClipRevision.source_id == ClipSource.id).where(
             ClipSource.deleted_at.is_(None), ClipSource.work_key.is_not(None),
+            ClipSource.destination != "benchmark",
+            or_(ClipSource.destination != "material", ClipRevision.version == ClipSource.version),
             or_(ClipRevision.version == ClipSource.version, ClipRevision.id.in_(ready),
                 ClipRevision.id.in_(select(Import.revision_id)))
         ).order_by(ClipSource.id, ClipRevision.version)).all()
@@ -89,7 +99,7 @@ def discover():
                 continue
             if record and (record.status == "processing" or record.fingerprint == fingerprint):
                 continue
-            if not originals and not record:
+            if source.destination != "material" and not originals and not record:
                 # Ignore historical trials on a shot now protected by a whole-original label.
                 bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
                 def skipped(job):
@@ -135,6 +145,8 @@ def _prepare(claim, progress):
         revision = db.get(ClipRevision, task.revision_id)
         if not source or source.deleted_at or not revision or source.id != revision.source_id:
             raise ValueError("来源或切点不可用")
+        if source.destination == "benchmark" or (source.destination == "material" and source.version != revision.version):
+            raise ValueError("原料导入版本已变更")
         fingerprint, originals, protection, labels, jobs = _inputs(db, source, revision)
         known = {m.storage_key: (m.start_frame, m.end_frame, m.stamp) for m in db.scalars(
             select(ClipLibraryMedia).where(ClipLibraryMedia.source_id == source.id))}
@@ -147,6 +159,14 @@ def _prepare(claim, progress):
             or any(b <= a for a, b in zip(times, times[1:]))):
         raise ValueError("帧索引与成片不符")
     errors, pieces, retained = [], [], {}
+    if source.destination == "material":
+        units = clip_library.entries(source, revision, originals, labels, [], {}, [], timeline=True)
+        jobs = clip_material_ingest.prepare(claim, source, revision, info, times, bounds, units, progress, errors)
+        with database.SessionLocal() as db:
+            fingerprint, current, _, current_labels, _ = _inputs(db, source, revision)
+            if current != originals or current_labels != labels:
+                raise ValueError("镜头组已更新，等待重新入库")
+    start = progress[0]
     root = Path(settings.CLIP_MEDIA_ROOT).resolve()
     total = len(originals) + len(jobs)
     for i, item in enumerate(originals, 1):
@@ -158,7 +178,7 @@ def _prepare(claim, progress):
                 item.end_frame, None, times, info["has_audio"], known)
         except (OSError, ValueError, clip_engine.ClipEngineError):
             errors.append(f"第 {item.first_shot}～{item.last_shot} 镜原片段缺失或音画校验失败")
-        progress[0] = 5 + 80 * i // total
+        progress[0] = start + (90 - start) * i // total
     editions = []
     for i, job in enumerate(jobs, len(originals) + 1):
         try:
@@ -170,7 +190,9 @@ def _prepare(claim, progress):
         except (OSError, ValueError, KeyError, TypeError, clip_engine.ClipEngineError) as exc:
             reason = str(exc) if type(exc) is ValueError else "成品文件或清单校验失败"
             errors.append(f"任务 {job.id} · {reason}")
-        progress[0] = 5 + 80 * i // total
+        progress[0] = start + (90 - start) * i // total
+    if source.destination == "material":
+        pieces.extend(editions)
     items = clip_library.entries(source, revision, originals, labels, pieces, retained, errors,
                                  editions=editions)
     return fingerprint, source, revision, times, items, errors
@@ -182,12 +204,15 @@ def _finish(claim, prepared):
         if not db.execute(_owned(*claim).values(lease_until=None)).rowcount:
             return
         latest = db.get(ClipSource, source.id)
-        if not latest or latest.deleted_at:
+        if not latest or latest.deleted_at or (latest.destination == "material" and latest.version != revision.version):
             raise ValueError("成片已归档")
         if fingerprint != _inputs(db, latest, revision)[0]:
             db.execute(_owned(*claim).values(status="queued", progress=0))
             return
-        count = clip_library.publish(db, source, revision, times, items)
+        if errors and not items and source.destination == "material":
+            count = 0
+        else:
+            count = clip_library.publish(db, source, revision, times, items)
         status = ("partial" if count else "failed") if errors else "ready"
         db.execute(_owned(*claim).values(status=status, progress=100, errors=errors,
                                          fingerprint=fingerprint, count=count))
@@ -212,6 +237,9 @@ def process_one():
             except (IntegrityError, OperationalError):
                 if retry == 2:
                     raise
+    except clip_material_ingest.YieldToWorker:
+        with database.SessionLocal.begin() as db:
+            db.execute(_owned(*claim).values(status="queued", lease_until=None, progress=progress[0]))
     except Exception as exc:
         log.exception("原料入库任务 %s 失败", claim[0])
         error = str(exc) if type(exc) is ValueError else "入库失败，请检查帧索引、媒体文件和本机处理日志"

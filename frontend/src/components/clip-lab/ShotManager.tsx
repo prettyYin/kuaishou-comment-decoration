@@ -11,7 +11,6 @@ interface Props {
   busy: boolean;
   focus?: Position;
   pin: (key?: string, remove?: boolean) => void;
-  toggle: (frame: number | string) => void;
   jump: (row: Position, play: boolean) => void;
 }
 
@@ -22,7 +21,7 @@ function flatten(tree: ShotNode[]): ShotNode[] {
   return tree.flatMap(node => [node, ...flatten(node.children)]);
 }
 
-export function ShotManager({ data, plan, busy, result, focus, pin, toggle, jump }: Props) {
+export function ShotManager({ data, plan, busy, result, focus, pin, jump }: Props) {
   const [filter, setFilter] = useState(0);
   const [opened, setOpened] = useState<string[]>([]);
   const all = flatten(data.tree);
@@ -62,14 +61,10 @@ export function ShotManager({ data, plan, busy, result, focus, pin, toggle, jump
         {n.children.length > 0 ? <button className={icon} aria-label={(expand ? "收起" : "展开")+label}
           onClick={() => { setFilter(0); setOpened(old => expand ? old.filter(k => k !== n.key) : [...old, n.key]); }}>
           {expand ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button> : <span className="w-2" />}
-        {available && !result && <input type="checkbox" className="mt-2.5 accent-[var(--accent-1)] mr-1.5"
-          aria-label={"替换"+label} checked={!!change} disabled={busy} onChange={() => toggle(n.slot || row.start_frame)} />}
         <button className="min-w-0 flex-1 text-left" onClick={() => locate(false)}>
           <span className="flex items-center gap-2 text-xs theme-text-muted flex-wrap">
             <span>{label}</span><span className="tabular-nums">{clock(n.start_ms)} · {seconds((n.end_ms-n.start_ms)/1000)}</span>
-            {!!selected.length && <span className="theme-text-accent">{own || n.key.includes("/") ? "替换" : selected.length+" 处替换"}</span>}
           </span>
-          <span className="block text-sm font-medium mt-1 break-all">{n.name}</span>
             {n.speech && !(expand && children.length) && <span className="block text-sm leading-relaxed mt-1 whitespace-pre-wrap break-words"
               aria-label="原片口播稿">{n.speech}</span>}
           {change ? <span className="text-xs mt-1 block theme-text-accent break-all">

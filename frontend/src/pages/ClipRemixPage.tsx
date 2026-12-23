@@ -244,7 +244,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       </div>
       {!id && (!data.capacity.length || !canGenerate || count > capacity) && <p className="text-xs badge-amber p-2 rounded-lg">
         {!data.capacity.length ? "当前固定、原料与历史限制下没有新组合。保留全部原画面时不会生成副本。" :
-          data.taken ? "该组合已生成或正在排队，请换一组画面。" : !plan.replaced ? "已全部保留，请选择替换画面。" :
+          data.taken ? "该组合已生成或正在排队，请调整重复度。" : !plan.replaced ? "已全部保留，请降低重复度或解除部分固定。" :
           "本档最多生成 "+capacity+" 条，全部可用档位最多 "+levels.reduce((s,v) => s+v[1],0).toLocaleString()+" 条。"}
       </p>}
     </section>}
@@ -253,7 +253,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         selection={new Set(plan.positions.filter(r => r.replacement).map(r => r.start_frame))}
         choose={row => { setJump({ row }); setFocus({ ...row }); }} />
       {data && <ShotManager data={data} plan={plan} result={!!id} busy={busy} focus={focus} pin={pin}
-        toggle={toggle => refresh({ selection: selection(plan), toggle })} jump={(row, play) => setJump({ row, play })} />}
+        jump={(row, play) => setJump({ row, play })} />}
     </div>}
     {range && data && <Modal open title="当前重复度的组合不足" onClose={() => setRange(false)}>
       <p className="text-sm leading-6">已选 {count} 条，{percent(value/data.total)} 最多生成 {capacity} 条。

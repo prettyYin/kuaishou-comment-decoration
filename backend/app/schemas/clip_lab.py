@@ -9,6 +9,7 @@ ClipStatus = Literal["queued", "processing", "ready", "failed"]
 
 
 class ClipUploadIn(BaseModel):
+    destination: Literal["benchmark", "material"] = "benchmark"
     brand_id: int = Field(gt=0)
     spu_id: int = Field(gt=0)
     filename: str = Field(min_length=1, max_length=255)
@@ -85,6 +86,7 @@ class ClipFilters(BaseModel):
 
 
 class ClipDetail(ClipSourceOut):
+    can_review: bool
     engine: str
     script_enabled: bool = False
     clean_enabled: bool = False

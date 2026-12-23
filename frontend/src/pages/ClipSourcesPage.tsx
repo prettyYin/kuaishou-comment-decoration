@@ -134,7 +134,7 @@ export function ClipSourcesPage() {
         <h1 className="text-2xl font-bold flex gap-3 items-center">成片库
           {developer && <span className="text-xs rounded-full font-medium border badge-crimson px-2 py-0.5">开发模式</span>}
         </h1>
-        <p className="mt-1.5 text-sm theme-text-muted">导入成片后自动检测镜头{developer ? "，完成后可逐帧校对和试导出。" : "，完成后可预览视频。"}</p>
+        <p className="mt-1.5 text-sm theme-text-muted">导入对标视频，分析后可一键裂变。</p>
       </div>
       <div className="flex items-center flex-wrap gap-2">
         <Link to="/clip-lab/library" className={action}><Library size={16} />原料库</Link>
@@ -143,7 +143,7 @@ export function ClipSourcesPage() {
           <Settings2 size={16} />去字幕配置</button>}
         {deletion.bulk}
         {allowImport && <button className="theme-btn-primary inline-flex gap-2 items-center font-medium text-sm rounded-xl px-5 h-10 disabled:opacity-50"
-        onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "批量导入"}</button>}
+        onClick={() => setFiles([])} disabled={busy}><Upload size={16} />{busy ? "正在上传" : "导入对标视频"}</button>}
       </div>
     </header>
     {canConfigure && settings && <VolcSettings onClose={() => setSettings(false)} />}

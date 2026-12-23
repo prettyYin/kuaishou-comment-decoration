@@ -138,13 +138,16 @@ def script(work, cues, dest, w, h):
     dest.write_text("\n".join(lines)+"\n", encoding="utf-8")
 
 
-def residual(detector, path, start, end):
+def residual(detector, path, start, end, library=False):
     result = json.loads(detector.run(dict(path=str(path), start=start, end=end)))
     if not result:
         raise ValueError("替换素材画面检查未通过，请核对原料")
     rows = []
     for row in result["rows"]:
         x, y, r, b = row["box"]
+        if library and clip_clean.overlay(row):
+            rows.append(row)
+            continue
         if not .5 <= y < b <= .92 or x >= .58 or r <= .42:
             continue
         if clip_clean.overlay(row) or (
@@ -154,8 +157,8 @@ def residual(detector, path, start, end):
     return rows
 
 
-def clean(file, start, end, dest, detector, painter):
-    rows = residual(detector, file, start, end)
+def clean(file, start, end, dest, detector, painter, *, library=False):
+    rows = residual(detector, file, start, end, library)
     if not rows:
         return None
     info = media._published_index(file, media.stamp(file))
@@ -175,9 +178,18 @@ def clean(file, start, end, dest, detector, painter):
     if painter.run(payload) != "ok":
         raise ValueError("本地 ProPainter 去字幕失败，请检查模型或显存后重试")
     index = engine._index(dest)
-    if index["frame_count"] != end-start or residual(detector, dest, 0, end-start):
-        raise ValueError("ProPainter 处理后仍有字幕或帧数不符，已停止叠字")
+    if index["frame_count"] != end-start or residual(detector, dest, 0, end-start, library):
+        raise ValueError("ProPainter 处理后仍有字幕或帧数不符" + ("" if library else "，已停止叠字"))
     return dest, index
+
+
+def processors(stack, ocr):
+    pp = Path(os.environ.get("CLIP_PROPAINTER_ROOT") or ROOT/"data/clip-lab/pp-lab")
+    detector = Processor(ocr, "scripts.clip_verify_shots")
+    painter = Processor(pp/"env/Scripts/python.exe", "scripts.clip_paint_shots", str(pp/"repo"))
+    stack.callback(detector.close)
+    stack.callback(painter.close)
+    return detector, painter
 
 
 def prepare(main, plan, clips, folder, w, h, progress):
@@ -185,14 +197,10 @@ def prepare(main, plan, clips, folder, w, h, progress):
     if not cues:
         return {}, False
     script(media_path(main.source.work_key), cues, folder/"voice.ass", w, h)
-    pp = Path(os.environ.get("CLIP_PROPAINTER_ROOT") or ROOT/"data/clip-lab/pp-lab")
     ocr = os.environ.get("CLIP_OCR_PYTHON") or "E:/Environment/ocr-venv/Scripts/python.exe"
     checked = {}
     with ExitStack() as stack:
-        detector = Processor(ocr, "scripts.clip_verify_shots")
-        painter = Processor(pp/"env/Scripts/python.exe", "scripts.clip_paint_shots", str(pp/"repo"))
-        stack.callback(detector.close)
-        stack.callback(painter.close)
+        detector, painter = processors(stack, ocr)
         for n, clip in enumerate(clips):
             progress(15 + 15*n//len(clips))
             row = next(p for p in plan.positions if p.start_frame == clip["at"])

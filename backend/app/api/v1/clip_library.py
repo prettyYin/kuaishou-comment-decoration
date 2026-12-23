@@ -9,11 +9,11 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import aliased
 
 from app.api.deps import DEMO_BRAND_CODE, apply_brand_scope, assert_not_pure_viewer
-from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Importer, Reader, _check_removal
+from app.api.v1.clip_lab import DB, PRIVATE_MEDIA, Exporter, Importer, Reader, _check_removal, can_review
 from app.models import (
     Brand, BrandSpu, ClipAsset as Asset, ClipAssetAction as Action, ClipAssetGroup as Group, ClipAssetMember as Member,
     ClipAssetSearchTerm as Term, ClipLibraryImport as Import,
-    ClipNameAllocation, ClipRevision, ClipSource, ClipJob, utcnow_naive,
+    ClipNameAllocation, ClipRevision, ClipSource, ClipJob, ClipUpload, utcnow_naive,
 )
 from app.schemas.clip_lab import ClipDelete, ClipPortraitUnit
 from app.schemas.clip_library import (
@@ -144,12 +144,36 @@ def browse(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None
 
 @router.get("/imports")
 def imports(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None = None,
-            page: int = Query(1, ge=1)) -> list[LibraryImportItem]:
-    stmt = _scope(db, user, Import, brand_id, spu_id).order_by(
-        (Import.status == "ready"), Import.updated_at.desc(), Import.id.desc())
-    return [LibraryImportItem(id=r.id, status=r.status, count=r.count, errors=r.errors,
-                              progress=r.progress, original_name=s.original_name)
-            for r, s in db.execute(stmt.offset((page-1)*50).limit(50))]
+            page: int = Query(1, ge=1), batch_id: str | None = None) -> list[LibraryImportItem]:
+    assert_not_pure_viewer(user)
+    # A material upload is visible before the first revision exists. Keep the
+    # original historical import records for pre-separation footage.
+    stmt = (select(ClipSource, ClipJob, Import)
+            .join(Brand, Brand.id == ClipSource.brand_id)
+            .join(BrandSpu, and_(BrandSpu.id == ClipSource.spu_id, BrandSpu.brand_id == Brand.id))
+            .outerjoin(ClipJob, and_(ClipJob.source_id == ClipSource.id, ClipJob.kind == "analyze"))
+            .outerjoin(ClipRevision, and_(ClipRevision.source_id == ClipSource.id,
+                                         ClipRevision.version == ClipSource.version))
+            .outerjoin(Import, and_(Import.source_id == ClipSource.id,
+                                   or_(ClipSource.destination == "legacy", Import.revision_id == ClipRevision.id)))
+            .where(Brand.is_active.is_(True), BrandSpu.is_active.is_(True), Brand.code != DEMO_BRAND_CODE,
+                   ClipSource.deleted_at.is_(None),
+                   or_(and_(ClipSource.destination == "material", ClipJob.id.is_not(None)),
+                       and_(ClipSource.destination == "legacy", Import.id.is_not(None)))))
+    stmt = apply_brand_scope(stmt, ClipSource.brand_id, user, brand_id, db)
+    if spu_id is not None:
+        stmt = stmt.where(ClipSource.spu_id == spu_id)
+    if batch_id:
+        stmt = stmt.where(ClipSource.id.in_(select(ClipUpload.source_id).where(
+            ClipUpload.destination == "material", ClipUpload.batch_id == batch_id)))
+    stmt = stmt.order_by(func.coalesce(Import.status, ClipJob.status) == "ready",
+                         ClipSource.id.desc(), Import.id.desc())
+    return [LibraryImportItem(
+        id=(r or job).id, source_id=s.id, stage="catalog" if r else "analysis",
+        can_review=bool(r and s.destination == "material" and can_review(user, s)),
+        status=(r or job).status, progress=(r or job).progress, original_name=s.original_name,
+        count=r.count if r else 0, errors=r.errors if r else ([job.error] if job.error else []))
+        for s, job, r in db.execute(stmt.offset((page-1)*50).limit(50))]
 
 
 @router.post("/imports/retry")

@@ -274,6 +274,9 @@ def entries(source, revision, protected, labels, pieces, originals, errors, *, t
 def _identity(source, revision, item):
     # Whole originals survive re-numbering. Only their membership depends on the editor revision.
     scope = "whole" if item.kind in ("kol", "one_take") else revision.id
+    if source.destination == "material":
+        # Preserve usage counts, removals and filenames on unchanged intervals after proofreading.
+        scope = "material"
     original = item.original or item.from_original
     return f"{source.spu_id}/{source.id}/{scope}/{item.kind}/{int(original)}/{item.start}/{item.end}"
 
@@ -367,7 +370,7 @@ def publish(db, source, revision, times, items):
             existing.get(_identity(source, revision, entry)), media, [saved[id(c)] for c in entry.children])
     live = {a.id for a in saved.values() if a}
     for asset in existing.values():
-        if asset.revision_id == revision.id and asset.id not in live:
+        if (source.destination == "material" or asset.revision_id == revision.id) and asset.id not in live:
             asset.active = False
         elif (revision.version == source.version and asset.original and asset.id not in live
               and asset.kind in ("kol", "one_take")):
