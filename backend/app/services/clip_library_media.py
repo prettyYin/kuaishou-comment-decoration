@@ -32,6 +32,8 @@ class Piece:
     end: int
     stamp: str
     job_id: int | None
+    # Only set for checked, shot-level library publications, never for whole-source trials.
+    edition: str | None = None
 
 
 def stamp(path: Path) -> str:
@@ -83,6 +85,39 @@ def clean_root(job, source, revision):
             or media_path(root).parent != media_path(parent)):
         raise ValueError("成品目录与来源或版本不符")
     return root
+
+
+SHOT_JOB = "library_clean"
+
+
+def shot_edition(job, source, revision, bounds):
+    """A local publication is tied to the exact source, revision and physical cut."""
+    record = job.result
+    if (job.kind != SHOT_JOB or job.status != "ready" or job.source_id != source.id
+            or revision.source_id != source.id or job.revision_id != revision.id
+            or not isinstance(record, dict) or record.get("schema") != 1
+            or record.get("source_hash") != source.content_sha256 or record.get("checked") is not True
+            or record.get("edition") not in ("silent", "keep_audio")):
+        raise ValueError("原料清洗记录与当前来源不符")
+    shot = record.get("shot")
+    if (type(shot) is not int or not 1 <= shot < len(bounds)
+            or [record.get("start"), record.get("end")] != bounds[shot-1:shot+1]):
+        raise ValueError("清洗单镜区间与切点不符")
+    return record["edition"]
+
+
+def shot_file(job, source, revision, bounds, times, known):
+    edition = shot_edition(job, source, revision, bounds)
+    root = clean_root(job, source, revision)
+    key = f"{root}/clean.mp4"
+    if media_path(key) != media_path(root) / "clean.mp4":
+        raise ValueError("清洗文件路径无效")
+    record = job.result
+    sound = edition == "keep_audio" and source.stream_info["has_audio"]
+    piece = checked_piece(key, record["start"], record["end"], job.id, times, sound, known)
+    if piece.stamp != record.get("stamp"):
+        raise ValueError("清洗文件已更改")
+    return Piece(piece.key, piece.start, piece.end, piece.stamp, job.id, edition)
 
 
 def clean_files(job, source, revision, bounds, times, protected, known, errors):
@@ -224,13 +259,18 @@ def render(db, asset: ClipAsset, source: ClipSource, mode: str) -> Path:
             for _, start, end in slices:
                 offset = expected[-1] - times[start]
                 expected.extend(t + offset for t in times[start + 1:end + 1])
+            # A library shot can be silent even when the source and the parent KOL have audio.
+            tracks = {_published_index(path, stamp(path))["has_audio"] for path, _, _ in inputs}
+            if len(tracks) != 1:
+                raise ValueError("组合不能混用原声和无声文件")
+            sound = tracks.pop()
             if len(inputs) == 1:
                 path, start, end = inputs[0]
                 engine._encode(path, _published_index(path, identity[0][1]), start, end, output,
                                preview=mode == "preview")
             else:
-                _combine(inputs, output, info["has_audio"], mode == "preview")
-            verify(output, expected, info["has_audio"])
+                _combine(inputs, output, sound, mode == "preview")
+            verify(output, expected, sound)
         if not output.is_file() or not output.stat().st_size:
             raise ValueError("生成素材失败")
         if not dest.exists():

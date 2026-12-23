@@ -143,6 +143,8 @@ class Settings(BaseSettings):
     def model_post_init(self, __context: object) -> None:
         if self.APP_ENV != "development":
             self.CLIP_LAB_DEV = False
+            # External subtitle trials are confined to the developer lab.
+            self.CLIP_CLEAN = False
         fernet_key, jwt_secret = _ensure_persistent_secrets(
             app_env=self.APP_ENV,
             current_fernet=self.FERNET_KEY,

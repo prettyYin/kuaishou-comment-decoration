@@ -2,7 +2,7 @@
 
 [成片库](http://127.0.0.1:15173/clip-lab/sources)　｜　[原料库](http://127.0.0.1:15173/clip-lab/library)　｜　[原料库决策 Q1～Q119](library-decisions.md)　｜　[早期设计](README.md)　｜　[接口约定](v01-contract.md)　｜　[验收口径](acceptance.md)
 
-新会话先核对[当前交付状态和开发顺序](library-handoff.md#当前交付状态)。本页记录本机现有功能和历次实验。下方云端擦除、历史试片、手工一镜到底标注仅说明已有行为。新批量流程采用本地 ProPainter，不按旧实验步骤上传或提交付费任务。
+新会话先核对[当前交付状态和开发顺序](library-handoff.md#当前交付状态)。原料库默认只用本地 ProPainter。开发期另行批准的一次云端试验已用完，不能按旧实验步骤继续上传。见[历史单镜补清洗](#历史单镜补清洗)。
 
 ## 开始试片
 
@@ -39,6 +39,29 @@
 启动器自动执行 [c3718ae021fb](../../backend/alembic/versions/c3718ae021fb_clip_asset_groups.py) 迁移。[工作进程](../../backend/app/clip_worker.py) 约每 12 秒检查一次发布记录、文件状态和标注变动，在原有视频任务空闲时执行[入库任务](../../backend/app/services/clip_library_jobs.py)。首批需要逐文件校验音画。进程中断后可重领租约过期的任务。原片段和去字幕分镜由文件索引共享，预览和导出缓存位于媒体根目录的 `Cache/library`。备份需保留数据库、源片、帧索引、原片段、已发布成品和开发标注。
 
 已配置商品动作词库时，列表中类似「3~4」的行可展开为单镜，推荐段内部也能展开。普通页面仅显示镜头范围与时间。内部命名、开发样本与回归范围见[连续动作](recommendation-groups.md#同一模特的连续动作)。
+
+## 历史单镜补清洗
+
+在 Windows 的 `backend` 目录执行。第一行仅列当前修订还要处理的已入库镜头，后台运行时也能查询。第二行才启动本地处理。只处理某一镜时传一个 `--source` 和对应的 `--shot`。不带云端选项不会读云端密钥或上传视频。
+
+```powershell
+.\.venv\Scripts\python.exe -B -m scripts.clip_library_clean --source 2 --source 3 --source 4
+.\.venv\Scripts\python.exe -B -u -m scripts.clip_library_clean --source 2 --source 3 --source 4 --run
+```
+
+- [批处理](../../backend/scripts/clip_library_clean.py)沿用当前成片的帧索引、切点、文字检测结果和人物标注。整段推荐、一镜到底、人物讲解保留原文件。推荐段内的普通单镜可独立去字，已分类的移除音轨，未分类的保留原声。无待擦文字则跳过推理。
+- [本机推理](../../backend/scripts/clip_paint_shots.py)用 `backend/data/clip-lab/pp-lab` 的模型和独立 Python 环境。单 GPU 串行，按帧掩膜、分区域修复，保留底部 8%。当前模型处理恒定帧率的 SDR 样本，HDR 和变帧率修复另行核对。需 FFmpeg 和 FFprobe 在 PATH 中。
+- [本机质检](../../backend/scripts/clip_verify_shots.py)默认用 `E:\Environment\ocr-venv\Scripts\python.exe`，可用 `CLIP_OCR_PYTHON` 指定。按约半秒和末帧采样，检测残字、黑屏，另核对帧数、逐帧时间、尺寸和音轨。抽检仍可能漏掉短暂残字或修复痕迹。结果为 `review` 的留在工作目录，不能用于正式替换。
+- 临时目录默认 `D:\HongMaiCache\library-clean`，可用 `CLIP_SHOT_CACHE` 修改。目录里放一个空文件 `pause` 可在当前镜头结束后停止。移开该文件再执行原命令，已发布且校验有效的单镜会跳过。单机文件锁防重复运行，可用空间不足 20 GB 停止新增处理。已通过的成品放在媒体根目录的 `Clean` 下，入库进程自动发现。原片、开发标注和原始推荐段均保留。
+- **开发期云端仅批准一镜，已完成。** 2026-12-24 只发了《12.16.1》第 21 镜的 2 秒无声画面，云端处理 94 秒，60 帧全回。末帧时长异常已在本机无损重封装并重验。《12.18.7》第 15 镜用本地推理处理上方标题和下方字幕。第 20～22 镜组合取两端本地、中间云端，145 帧，无音轨。未经新增明确授权，不再指定 `--dev-upload-shot`。这个参数只接受一个来源和镜号，且必须静音、文字在画面高度 50%～92% 内。失败、重试入库和普通导出均不会自动切到云端。
+
+### 正式上线前移除 AI MediaKit
+
+开发期暂时保留本地配置。测试、生产配置已强制关闭 `CLIP_CLEAN` 对应的外部试验入口。正式发布前仍须完成以下删除和核对。
+
+1. 移除 [开发适配器](../../backend/scripts/clip_dev_mediakit.py)、上传参数、云端分支及其测试。移除旧版服务、上传授权、配置校验及存储、任务提交与续查、计费、下载、工作进程调度和旧试片对照。保留其他独立服务。
+2. 清理前端设置表单、按钮、计费提示、历史对照、接口类型、文案、环境配置和部署示例。核对历史记录和开发凭证的退场方案，禁止把本机密钥、临时请求文件和开发数据带到正式环境。保留中立的 `library_clean` 文件引用、原料身份和既有输出。
+3. 检查 `git grep -inE 'mediakit|erase-video-subtitle-pro|dev-upload-shot|去字幕配置'` 的全部命中。断网回归本地去字幕、入库、预览、替换及导出，核实发布包没有对应代码、路由、开关和设置。
 
 ## 去字幕配置与核对
 

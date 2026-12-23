@@ -176,12 +176,19 @@ class Inputs:
                     raise ValueError(UNAVAILABLE)
             else:
                 job = self.db.get(ClipJob, file.job_id) if file.job_id else None
-                if (not job or job.kind != "mediakit" or job.status != "ready" or job.source_id != a.source_id
-                        or job.revision_id != a.revision_id or any(
-                            r.start_frame < y and x < r.end_frame for r in donor.ranges)):
+                bounds = [0, *donor.revision.cuts, len(donor.times)-1]
+                if job and job.kind == media.SHOT_JOB:
+                    edition = media.shot_edition(job, donor.source, donor.revision, bounds)
+                    if (edition != "silent" or job.result["start"] != file.start_frame
+                            or job.result.get("stamp") != file.stamp
+                            or any(r.kind == "one_take" and r.start_frame < y and x < r.end_frame
+                                   for r in donor.ranges)):
+                        raise ValueError(UNAVAILABLE)
+                elif (not job or job.kind != "mediakit" or job.status != "ready" or job.source_id != a.source_id
+                      or job.revision_id != a.revision_id or any(
+                          r.start_frame < y and x < r.end_frame for r in donor.ranges)):
                     raise ValueError(UNAVAILABLE)
                 root = media.clean_root(job, donor.source, donor.revision)
-                bounds = [0, *donor.revision.cuts, len(donor.times)-1]
                 shot = bounds.index(file.start_frame) + 1
                 single = job.result.get("shot")
                 expected = "clean.mp4" if single == shot else f"clips/clip_{shot:08d}.mp4"

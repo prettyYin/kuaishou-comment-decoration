@@ -39,6 +39,14 @@
 | `clip_dataset_members` | 记录数据集、冻结答案 ID、同源分组、训练或验收用途。禁止同源素材跨越同一次训练与验收。 |
 | `clip_output_usages` | 成功合成、校验并正式导出后登记。主键为 output_id（remix 任务 ID）与 start_frame（目标原片位置），按 asset_id 统计。开发对照、预览、失败和重复下载不增加引用。 |
 
+### 清洗单镜发布记录
+
+当前复用 `clip_jobs`、`clip_library_media` 和 `clip_assets`。独立批处理只发布校验通过的 `kind=library_clean`、`status=ready` 结果。工作进程只读已发布记录，前台仍用原料接口，不走擦除任务接口。
+
+- `result.schema=1`。核对来源 ID、修订主键、`source_hash`、从 1 开始的 `shot` 和原帧半开区间 `[start,end)`。只接收能精确对上物理切点、`checked=true` 且文件状态 `stamp` 一致的单镜。`root` 是媒体根目录下的相对键，成品为 `Clean/{source_id}/v{version}/{批次内唯一目录}/clean.mp4`。不向前端返回路径或凭证。
+- `edition=silent` 为普通单镜，`keep_audio` 为未分类单镜，原片无音轨时不补音。只允许静音版参与普通正式替换。旧的原片段和新成品各有媒体 ID，原料来源键沿用原始身份，`original` 和 `slices` 同事务切换。组合按帧区间引用就绪文件，整段保留版始终引用其原文件。不能用短组或带字幕原片补齐缺失的干净组合。
+- 可通过 [clip_library_clean](../../backend/scripts/clip_library_clean.py) 检查剩余镜头。尚未发布的清洗进度及复核信息在本机批处理日志中，与网站的入库进度分开。入库异常或已发布文件丢失时，受影响的原料不能作为正式干净候选。原文件仍可按原版查看。
+
 ### 下阶段需要表达的数据关系
 
 以下为[原料库交接](library-handoff.md#建议开发顺序与验收)要求，尚未确定新增表或接口。先核对现有模型和迁移，再设计增量改动。

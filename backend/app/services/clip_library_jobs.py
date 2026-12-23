@@ -18,7 +18,7 @@ from app.models import (
 )
 from app.services import clip_actions, clip_engine, clip_library, clip_originals
 from app.services.clip_lab_storage import media_path
-from app.services.clip_library_media import checked_piece, clean_files, clean_root, clock, stamp
+from app.services.clip_library_media import SHOT_JOB, checked_piece, clean_files, clean_root, clock, shot_file, stamp
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(seconds=60)
@@ -54,7 +54,8 @@ def _inputs(db, source, revision):
     labels = {(r.start_frame, r.end_frame): r.person for r in db.scalars(
         select(ClipGroupLabel).where(ClipGroupLabel.source_id == source.id).order_by(ClipGroupLabel.id))}
     jobs = list(db.scalars(select(ClipJob).filter_by(
-        source_id=source.id, revision_id=revision.id, kind="mediakit", status="ready").order_by(ClipJob.id)))
+        source_id=source.id, revision_id=revision.id, status="ready").where(
+        ClipJob.kind.in_(("mediakit", SHOT_JOB))).order_by(ClipJob.id)))
     originals = ranges if current else []
     files = [(_stamp(clip_originals.asset_path(source, r)), r.kind) for r in originals]
     fingerprint = hashlib.sha256(repr((
@@ -71,7 +72,7 @@ def discover():
     """Bounded to revisions with local media, or previously indexed ranges needing retirement."""
     with database.SessionLocal() as db:
         ready = select(ClipJob.revision_id).where(
-            ClipJob.kind == "mediakit", ClipJob.status == "ready", ClipJob.revision_id.is_not(None))
+            ClipJob.kind.in_(("mediakit", SHOT_JOB)), ClipJob.status == "ready", ClipJob.revision_id.is_not(None))
         pairs = db.execute(select(ClipSource, ClipRevision).join(
             ClipRevision, ClipRevision.source_id == ClipSource.id).where(
             ClipSource.deleted_at.is_(None), ClipSource.work_key.is_not(None),
@@ -92,6 +93,8 @@ def discover():
                 # Ignore historical trials on a shot now protected by a whole-original label.
                 bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
                 def skipped(job):
+                    if job.kind == SHOT_JOB:
+                        return False
                     shot = job.result.get("shot") if isinstance(job.result, dict) else None
                     return type(shot) is int and 1 <= shot < len(bounds) and any(
                         a <= bounds[shot-1] and bounds[shot] <= b for a, b in protection)
@@ -156,14 +159,20 @@ def _prepare(claim, progress):
         except (OSError, ValueError, clip_engine.ClipEngineError):
             errors.append(f"第 {item.first_shot}～{item.last_shot} 镜原片段缺失或音画校验失败")
         progress[0] = 5 + 80 * i // total
+    editions = []
     for i, job in enumerate(jobs, len(originals) + 1):
         try:
-            pieces.extend(clean_files(job, source, revision, bounds, times, protection, known, errors))
+            if job.kind == SHOT_JOB:
+                if source.version == revision.version:
+                    editions.append(shot_file(job, source, revision, bounds, times, known))
+            else:
+                pieces.extend(clean_files(job, source, revision, bounds, times, protection, known, errors))
         except (OSError, ValueError, KeyError, TypeError, clip_engine.ClipEngineError) as exc:
             reason = str(exc) if type(exc) is ValueError else "成品文件或清单校验失败"
             errors.append(f"任务 {job.id} · {reason}")
         progress[0] = 5 + 80 * i // total
-    items = clip_library.entries(source, revision, originals, labels, pieces, retained, errors)
+    items = clip_library.entries(source, revision, originals, labels, pieces, retained, errors,
+                                 editions=editions)
     return fingerprint, source, revision, times, items, errors
 
 

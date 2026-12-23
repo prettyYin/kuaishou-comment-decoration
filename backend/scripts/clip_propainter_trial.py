@@ -98,11 +98,14 @@ def restore(images, mask, models, args, times):
         raise ValueError("Network size must be divisible by eight and at least 128")
     data = np.stack([cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA) for frame in images])
     frames = torch.from_numpy(data[:, :, :, ::-1].copy()).permute(0, 3, 1, 2).contiguous()
-    stencil = cv2.resize(mask, (w, h), interpolation=cv2.INTER_AREA) > 0
-    fill = torch.from_numpy(stencil).float().to(device)[None, None, None]
-    # Flow estimates near opaque, stationary glyphs are also contaminated.
-    halo = cv2.dilate(stencil.astype(np.uint8), np.ones((5, 5), np.uint8))
-    flow_mask = torch.from_numpy(halo).float().to(device)[None, None, None]
+    # The trial has one fixed stencil. Library captions can move within a shot.
+    masks = mask[None] if mask.ndim == 2 else mask
+    if len(masks) not in (1, n) or masks.shape[1:] != (height, width):
+        raise ValueError("Mask timeline does not match the crop")
+    stencil = np.stack([cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA) for m in masks]) > 0
+    fill = torch.from_numpy(stencil).float().to(device)[None, :, None].expand(1, n, 1, h, w)
+    halo = np.stack([cv2.dilate(m, np.ones((5, 5), np.uint8)) for m in stencil.astype(np.uint8)])
+    flow_mask = torch.from_numpy(halo).float().to(device)[None, :, None].expand_as(fill)
     flows = [torch.empty(n-1, 2, h, w) for _ in range(2)]
 
     def tensor(a, b):
@@ -131,7 +134,7 @@ def restore(images, mask, models, args, times):
     started = perf_counter()
     for a, b, inner, dest in windows(n-1, 8, 3):
         partial = pair(a, b)
-        cover = flow_mask.expand(1, b-a+1, 1, h, w).contiguous()
+        cover = flow_mask[:, a:b+1].contiguous()
         completed, _ = completion.forward_bidirect_flow(partial, cover)
         merged = completion.combine_flow(partial, completed, cover)
         for i in range(2):
@@ -145,7 +148,7 @@ def restore(images, mask, models, args, times):
     updated = torch.empty(n, 3, h, w)
     missing = torch.empty(n, 1, h, w)
     for a, b, inner, dest in windows(n, 40, 12):
-        cover = fill.expand(1, b-a, 1, h, w).contiguous()
+        cover = fill[:, a:b].contiguous()
         known = tensor(a, b)*(1-cover)
         propagated, gaps = painter.img_propagation(known, pair(a, b-1), cover, "nearest")
         updated[dest].copy_(known[0, inner] + propagated[0, inner]*cover[0, inner])
@@ -164,7 +167,7 @@ def restore(images, mask, models, args, times):
         refs = [i for i in (center-40, center-15, center+15, center+40) if 0 <= i < n]
         indices = [*range(a, b), *refs]
         pred = painter(updated[indices][None].to(device), pair(a, b-1),
-                       fill.expand(1, len(indices), 1, h, w).contiguous(),
+                       fill[:, indices].contiguous(),
                        missing[indices][None].to(device), b-a)
         result = pred[0].permute(0, 2, 3, 1).cpu().numpy()
         if not np.isfinite(result).all():

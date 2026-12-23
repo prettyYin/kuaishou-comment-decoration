@@ -113,7 +113,9 @@ def browse(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None
     # A search lifts an embedded demonstration out of a recommendation. Its own members
     # remain reachable through the result instead of multiplying rows or page counts.
     hidden = select(Member.child_id).join(parent, Member.parent_id == parent.id).where(
-        parent.active.is_(True), parent.deleted_at.is_(None), Member.child_id == Asset.id)
+        parent.active.is_(True), parent.deleted_at.is_(None), Member.child_id == Asset.id,
+        # A retained parent is not a substitute for its separately cleaned members.
+        parent.original == Asset.original)
     if words or category or subtype:
         hidden = hidden.where(parent.kind != "kol")
         if category:

@@ -17,7 +17,7 @@ from app.models import (
 )
 from app.services import clip_actions as actions
 from app.services.clip_action_names import add_library_names
-from app.services.clip_catalog import apply_catalog
+from app.services.clip_catalog import apply_catalog, clean_color_demo
 from app.services.clip_engine import RESIDUAL_FRAMES
 from app.services.clip_lab_storage import media_path
 from app.services.clip_library_media import Piece
@@ -108,6 +108,8 @@ class Entry:
     original: bool
     slices: list[tuple[Piece, int, int]]
     children: list[Entry] = field(default_factory=list)
+    # A clean edition can replace the default file without changing the logical asset's key.
+    from_original: bool = False
 
     def ordered_actions(self):
         if self.children:
@@ -137,7 +139,37 @@ def _cover(pieces, start, end):
     return result
 
 
-def entries(source, revision, protected, labels, pieces, originals, errors, *, timeline=False):
+def _apply_editions(items, editions):
+    """Resolve versions after classification. Never rebuild a protected parent from its children."""
+    if not editions:
+        return
+    speech = [(item.start, item.end) for item in items if item.kind == "shot"
+              and (item.data.get("profile") or {}).get("speech")]
+    by_start = {p.start: p for p in editions if not any(a < p.end and p.start < b for a, b in speech)}
+    for entry in items:
+        if entry.kind not in ("shot", "part", "demo") or (entry.data.get("profile") or {}).get("speech"):
+            continue
+        wanted = "keep_audio" if entry.data["name"] == UNKNOWN else "silent"
+        selected = []
+        for _, start, end in entry.slices:
+            pos = start
+            while pos < end:
+                piece = by_start.get(pos) or next((p for p in by_start.values() if p.start < pos < p.end), None)
+                if not piece or piece.edition != wanted or piece.end <= pos:
+                    break
+                stop = min(end, piece.end)
+                selected.append((piece, pos, stop))
+                pos = stop
+            if pos < end:
+                break
+        else:
+            if selected:
+                entry.from_original = entry.original
+                entry.original = False
+                entry.slices = selected
+
+
+def entries(source, revision, protected, labels, pieces, originals, errors, *, timeline=False, editions=()):
     """The target timeline uses the same units even before their media is published."""
     bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
     barriers = {f for item in protected for f in (item.start_frame, item.end_frame)}
@@ -233,13 +265,17 @@ def entries(source, revision, protected, labels, pieces, originals, errors, *, t
         data = dict(name=name, category=[name], person=labels.get((a, b)))
         result.append(Entry(item.kind, item.first_shot, item.last_shot, a, b, data, True,
                             [] if timeline else [(originals[a], a, b)], children))
+    _apply_editions(result, editions)
+    if editions:
+        clean_color_demo(result)
     return result
 
 
 def _identity(source, revision, item):
     # Whole originals survive re-numbering. Only their membership depends on the editor revision.
     scope = "whole" if item.kind in ("kol", "one_take") else revision.id
-    return f"{source.spu_id}/{source.id}/{scope}/{item.kind}/{int(item.original)}/{item.start}/{item.end}"
+    original = item.original or item.from_original
+    return f"{source.spu_id}/{source.id}/{scope}/{item.kind}/{int(original)}/{item.start}/{item.end}"
 
 
 def _publish_one(db, source, revision, times, item, asset, media, children):
@@ -256,7 +292,10 @@ def _publish_one(db, source, revision, times, item, asset, media, children):
     if asset.name == UNKNOWN:
         asset.name = data["name"]
     # A second publication may repair a missing file, but cannot silently replace a valid edit.
-    if asset.slices != slices and not {mid for mid, _, _ in asset.slices}.issubset(m.id for m in media.values()):
+    if asset.original != item.original or any(p.edition for p, _, _ in item.slices):
+        asset.original = item.original
+        asset.slices = slices
+    elif asset.slices != slices and not {mid for mid, _, _ in asset.slices}.issubset(m.id for m in media.values()):
         asset.slices = slices
     asset.active = True
     asset.revision_id = revision.id

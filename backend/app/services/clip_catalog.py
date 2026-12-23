@@ -150,6 +150,37 @@ def _children(first, last, groups, shots):
     return result
 
 
+def clean_color_demo(entries):
+    """Q58. Keep the labelled full explanation and separately expose its silent demo."""
+    from app.services.clip_library import Entry
+
+    for group in list(entries):
+        profile = group.data.get("profile") or {}
+        if (group.kind != "demo" or not group.original or not profile.get("speech")
+                or profile.get("category") != "校色原理" or len(group.children) < 3
+                or profile.get("name") != "三色并排_左右对比_试涂融合_指眼下"):
+            continue
+        *children, speaker = group.children
+        if (not (speaker.data.get("profile") or {}).get("speech")
+                or any(child.original or not child.slices for child in children)):
+            continue
+        slices = [s for child in children for s in child.slices]
+        end = speaker.start
+        if (slices[0][1] != group.start or slices[-1][2] != end
+                or any(p.edition != "silent" for p, _, _ in slices)
+                or any(left[2] != right[1] for left, right in zip(slices, slices[1:]))
+                or any(e.kind in ("part", "demo") and (e.start, e.end) == (group.start, end)
+                       for e in entries)):
+            continue
+        # Rebuild search terms and copy intervals from the retained children only.
+        name = profile["name"].removesuffix("_指眼下")
+        item = Entry("demo", group.first, children[-1].last, group.start, end,
+                     {"name": name}, False, slices, children)
+        _apply(item, dict(profile, name=name, speech=False, copies=[], spans=[],
+                          features=[f for f in profile["features"] if f != "眼下"]))
+        entries.append(item)
+
+
 def apply_catalog(source, bounds, barriers, shots, entries, folded):
     from app.services.clip_library import Entry
 
