@@ -94,6 +94,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
 
   async function refresh(body: object, dev = trial) {
     const seq = ++sequence.current;
+    setTrial(dev);
     setBusy(true);
     setError("");
     try {
@@ -101,7 +102,9 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       if (seq !== sequence.current) return;
       setData(next);
       setTrial(dev);
-    } catch (e) { if (seq === sequence.current) setError(message(e)); }
+    } catch (e) {
+      if (seq === sequence.current) { setTrial(trial); setError(message(e)); }
+    }
     finally { if (seq === sequence.current) { setLevel(undefined); setBusy(false); } }
   }
 
@@ -127,7 +130,10 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
 
   const levels = data?.capacity.slice() || [];
   const repeat = record && data ? record.repeat*data.total : data?.repeat || 0;
-  if (data && !levels.some(([n]) => n === data.total)) levels.push([data.total, 0]);
+  const pinnedOnly = data ? Object.fromEntries(Object.entries(selection(data.plan)).filter(([k]) =>
+    data.pinned.includes(Number(k.split("/")[0])) && !data.siblings.includes(k))) : {};
+  const retaining = !!data && Object.keys(selection(data.plan)).every(k => k in pinnedOnly);
+  if (data && !data.pinned.length && !levels.some(([n]) => n === data.total)) levels.push([data.total, 0]);
   if (data && !levels.some(([n]) => n === repeat)) levels.push([repeat, 0]);
   levels.sort((a, b) => a[0]-b[0]);
   const index = level ?? Math.max(0, levels.findIndex(([n]) => n === repeat));
@@ -146,8 +152,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     setLevel(i);
     setBusy(true);
     const [target, usable] = levels[i];
-    const fixed = Object.fromEntries(Object.entries(selection(data.plan)).filter(([k]) => data.pinned.includes(Number(k))));
-    delay.current = window.setTimeout(() => refresh(usable ? { target } : { selection: fixed }), 140);
+    delay.current = window.setTimeout(() => refresh(usable ? { target } : { selection: pinnedOnly }), 140);
   }
   async function generate(widen = false, n = count) {
     if (!data || !canGenerate || busy) return;
@@ -190,17 +195,19 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     {job && !ready && <p className="text-sm">任务 #{id} · {job.progress}%</p>}
     {data && plan && <section className="glass-panel rounded-2xl p-4 space-y-3">
       <div className="flex flex-wrap gap-x-6 gap-y-3 items-center">
-        <div>
+        {id && !record ? <span className="text-sm theme-text-muted">历史试片 · 未记录重复度</span> : <div>
           <p className="text-xs theme-text-muted">画面重复度</p>
           <strong className="tabular-nums text-2xl">{percent(value/data.total)}</strong>
           <span className="ml-2 text-xs theme-text-muted">{seconds(value/data.scale)}</span>
-        </div>
+        </div>}
         {!id && <div className="flex-1 basis-48">
           <input type="range" min="0" max={Math.max(0, levels.length-1)} value={index} aria-label="画面重复度"
             aria-valuetext={percent(value/data.total)} className="w-full accent-[var(--accent-1)] block"
             disabled={(!data.capacity.length || (busy && level === undefined))} onChange={e => slide(Number(e.target.value))} />
           <div className="text-xs theme-text-muted flex justify-between mt-2">
-            <span>最低 {percent(levels[0][0]/data.total)}</span><span>全部保留</span>
+            <span>最低 {percent(levels[0][0]/data.total)}</span>
+            <button disabled={busy || retaining} onClick={() => refresh({ selection: pinnedOnly })}
+              className="hover:underline disabled:no-underline">{data.pins.length ? "保留其余原画面" : "全部保留"}</button>
           </div>
         </div>}
         <div className="text-sm space-y-1">
@@ -224,7 +231,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs theme-text-muted items-center">
         {pins?.development && !id && <label className="flex items-center gap-1.5">
           <input type="checkbox" checked={trial} disabled={busy} onChange={() => refresh({}, !trial)} />开发对照</label>}
-        {trial && <span className="text-amber-600">可能带原字幕，与原声文字不一致 · 计入引用及避重</span>}
+        {trial && <span className="text-amber-600">可能带原字幕，与原声文字不一致{(!id || record) && " · 计入引用及避重"}</span>}
         {!id && <>
           {data.excess && <span>原有同源画面超限，禁止继续添加</span>}
           {data.conflict && <span>固定画面与上版不同，生成前需确认</span>}

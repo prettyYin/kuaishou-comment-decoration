@@ -53,7 +53,8 @@ export function ShotManager({ data, plan, busy, result, focus, pin, toggle, jump
     const label = (n.key.includes("/") ? "素材 " : "") + "第 " + n.first + (n.last && n.last !== n.first ? "～"+n.last : "") + " 镜";
     const change = n.slot ? row.replacement?.edits?.[n.slot.split("/")[1]] : own ? row.replacement : null;
     const hint = inherited ? "由上级固定，先解除父组" : direct ? "解除固定" : result ? "固定当前成片画面" : "固定原片画面";
-    const locate = (play: boolean) => jump({ ...row, start_ms: n.start_ms, end_ms: n.end_ms }, play);
+    const locate = (play: boolean, padding = 0) => jump({ ...row, start_ms: Math.max(0, n.start_ms-padding),
+      end_ms: Math.min(plan.positions.at(-1)!.end_ms, n.end_ms+padding) }, play);
     return <div key={n.key} id={"shot-" + n.key}>
       <div className={"flex items-start gap-1 pr-3 py-3 border-b border-[var(--border-subtle)] " +
         (locked ? "bg-amber-500/10" : focus?.start_frame === row.start_frame && own ? "bg-[var(--surface-hover)]" : "")}
@@ -73,6 +74,8 @@ export function ShotManager({ data, plan, busy, result, focus, pin, toggle, jump
             → {change.original_name} · 第 {change.first_shot}{change.last_shot !== change.first_shot && "～"+change.last_shot} 镜 · {change.speed.toFixed(2)}×
           </span> : own && <span className="block text-xs mt-1 theme-text-muted">{row.reason}</span>}
         </button>
+        {change && <button className="text-xs theme-text-accent px-1 h-8 shrink-0" title="连同前后各 0.6 秒播放"
+          onClick={() => locate(true,600)}>看衔接</button>}
         <button className={icon} onClick={() => locate(true)} title={"播放"+label}><Play size={14} /></button>
         <button className={icon + (inherited ? " opacity-40" : direct ? " text-amber-500" : " theme-text-muted")}
           title={hint} aria-label={hint+label} disabled={inherited || busy} onClick={() => pin(n.key, direct)}>
