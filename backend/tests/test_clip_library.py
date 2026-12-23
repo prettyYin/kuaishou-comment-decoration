@@ -208,6 +208,39 @@ def test_two_file_portrait_cut(scene, monkeypatch):
     assert lib.entries(s, rev, [], {}, pieces[1:], {}, errors) == [] and errors
 
 
+def test_pain_terms_follow_only_the_confirmed_interval(scene, db_session, tmp_path, monkeypatch,
+                                                       client, super_admin_headers):
+    source, rev = scene
+    bounds = [0, *rev.cuts, 474]
+    groups = [demo(i, bounds) for i in (1, 3)]
+    for group in groups:
+        group["name"] = "抹黑眼圈_粉扑拍开_痛点展示"
+        group["children"][-1]["name"] = "粉扑拍开_痛点展示"
+        add_library_names(group)
+    monkeypatch.setattr(clip_actions, "material_units", lambda *_: groups)
+    path = clip_actions.examples_path(source.brand_id, source.spu_id)
+    path.parent.mkdir(parents=True)
+    label = dict(content_sha256=source.content_sha256, start_frame=282, end_frame=474,
+                 name="粉扑拍开_痛点展示", keywords=["底妆厚重", "卡纹卡粉"])
+    clip_actions.publish(path, dict(brand_id=source.brand_id, spu_id=source.spu_id, examples=[],
+                                    action_keywords=[label, dict(label, content_sha256="b"*64, keywords=["外片"]),
+                                                     dict(label, name="展示美好", keywords=["旧名"])]))
+    for _ in range(2):
+        items = lib.entries(source, rev, [], {}, [Piece("whole", 0, 474, "test", None)], {}, [])
+        assert lib.publish(db_session, source, rev, list(range(475)), items) == 6
+        db_session.commit()
+    def find(query):
+        return client.get(URL, params={"search": query}, headers=super_admin_headers).json()["items"]
+    assert len(find("痛点展示")) == 2
+    match, = find("粉扑 卡纹卡粉 底妆厚重")
+    assert (match["first_shot"], match["last_shot"]) == (3, 4)
+    assert not find("外片") and not find("旧名") and not find("展示美好")
+    assert len(list(db_session.scalars(select(ClipNameAllocation)))) == 6
+    direct = db_session.scalar(select(ClipAsset).where(ClipAsset.first_shot == 4))
+    hits = db_session.scalars(select(lib.ClipAssetSearchTerm.asset_id).filter_by(term="底妆厚重"))
+    assert set(hits) == {direct.id, match["id"]}
+
+
 def test_part_search_stays_within_one_part(scene, db_session, tmp_path, monkeypatch, client, super_admin_headers):
     s, rev = scene
     work = tmp_path / s.work_key

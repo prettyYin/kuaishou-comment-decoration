@@ -75,6 +75,30 @@ def test_recognition_alone_cannot_join_different_views_or_bridge_gaps(tmp_path, 
     assert not actions.classify(tmp_path, bounds, [examples[0], examples[1]], set())
 
 
+def test_negative_result_ends_application_before_positive_display(tmp_path, demo, monkeypatch):
+    bounds, examples = demo
+    monkeypatch.setattr(settings, "CLIP_MEDIA_ROOT", str(tmp_path.parent))
+    db = Mock()
+    db.execute.return_value.one.return_value = (
+        SimpleNamespace(stream_info={"frame_count": bounds[-1]}, work_key=tmp_path.name, content_sha256="a"*64),
+        SimpleNamespace(cuts=bounds[1:-1]),
+    )
+    labels = tmp_path / "labels.json"
+    source = dict(source_id=1, version=1, category="眼下遮瑕")
+    actions.publish(labels, dict(brand_id=1, spu_id=1, examples=[
+        dict(**source, shot=1, stage=1, name=examples[0].name),
+        dict(**source, shot=2, stage=2, name="粉扑拍开_痛点展示", keywords=["卡纹卡粉"]),
+        dict(**source, shot=3, stage=3, name="展示美好"),
+    ]))
+    bank = json.loads(build(labels, db).read_bytes())
+    assert bank["action_keywords"] == [dict(content_sha256="a"*64, start_frame=10, end_frame=20,
+                                            name="粉扑拍开_痛点展示", keywords=["卡纹卡粉"])]
+    group, = actions.classify(tmp_path, bounds, [actions.Example.model_validate(e) for e in bank["examples"]], set())
+    assert (group["first_shot"], group["last_shot"]) == (1, 2)
+    assert group["children"][1]["display_name"] == "眼下_粉扑拍开_痛点展示"
+    assert "展示美好" not in group["search_terms"]
+
+
 def test_barriers_phase_conflicts_and_unknown_shots(tmp_path, demo):
     bounds, examples = demo
     assert not actions.classify(tmp_path, bounds, examples, {10, 20})

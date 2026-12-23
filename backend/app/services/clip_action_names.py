@@ -6,7 +6,7 @@ from itertools import groupby
 # Only shorten known action vocabulary. Never infer a body part from a selling point.
 _SITES = ("眼下", "鼻翼", "脸颊", "下颌", "下巴", "额头")
 _DETAILS = (*_SITES, "黑眼圈", "点涂", "涂抹", "抹开", "拍开", "单手", "双手", "手指", "粉扑", "色块")
-_GENERIC = {"单手抹开", "双手抹开", "粉扑拍开", "展示美好", "展示局部效果"}
+_GENERIC = {"单手抹开", "双手抹开", "粉扑拍开", "展示美好", "痛点展示", "展示局部效果"}
 _AREA = {"眼下遮瑕": "眼下", "面部遮瑕": "面部", "全脸底妆": "全脸"}
 
 

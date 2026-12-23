@@ -256,8 +256,9 @@ def _follows(run: list[Match], current: Match, barriers: set[int]) -> bool:
     if (previous.end != current.start or current.start in barriers
             or a.category != b.category or a.stage > b.stage):
         return False
-    if a.name.endswith("展示美好"):
-        if b.stage != 3 or b.name != "展示美好":
+    result = a.name.rsplit("_", 1)[-1]
+    if result in ("展示美好", "痛点展示"):
+        if b.stage != 3 or b.name != result:
             return False
         if previous.display_sets and current.display_sets:
             return bool(previous.display_sets & current.display_sets)
@@ -278,7 +279,7 @@ def _group(run: list[Match]) -> dict | None:
                 words.append(word)
         children.append(dict(shot=m.shot, start_frame=m.start, end_frame=m.end,
                              name=m.action.name, distance=m.distance))
-    if len(words) < 2 and words != ["展示美好"]:
+    if len(words) < 2 and words not in (["展示美好"], ["痛点展示"]):
         return None
     return dict(first_shot=run[0].shot, last_shot=run[-1].shot,
                 start_frame=run[0].start, end_frame=run[-1].end,
@@ -456,7 +457,7 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
         digest = getattr(source, "content_sha256", None)
-        identity = dict(engine=ENGINE, grouping=4, naming=3, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=5, naming=4, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_sha256=digest,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,

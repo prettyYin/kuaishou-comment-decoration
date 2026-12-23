@@ -66,15 +66,20 @@ def allocate(db, asset):
     return row
 
 
-def _singles(source, bounds, occupied):
-    """The review index intentionally omits ungrouped application shots."""
+def _supplement_shots(source, bounds, occupied):
+    """Load ungrouped actions and the developer's interval-specific search terms."""
     path = actions.examples_path(source.brand_id, source.spu_id)
     if not path.is_file():
-        return {}
+        return {}, {}
     try:
         data = json.loads(path.read_bytes())
         if (data["brand_id"], data["spu_id"]) != (source.brand_id, source.spu_id):
-            return {}
+            return {}, {}
+        keywords = {}
+        for row in data.get("action_keywords", []):
+            if row["content_sha256"] == source.content_sha256:
+                key = (row["start_frame"], row["end_frame"], row["name"])
+                keywords.setdefault(key, []).extend(row["keywords"])
         bank = [(int(e["signature"], 16), actions.Action.model_validate(e)) for e in data["examples"]]
         found = {}
         if bank:
@@ -86,9 +91,9 @@ def _singles(source, bounds, occupied):
                     unit = dict(category=["使用演示", match.category], name=match.name, children=[])
                     add_library_names(unit)
                     found[n] = unit
-        return found
+        return found, keywords
     except (OSError, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, actions.cv2.error):
-        return {}
+        return {}, {}
 
 
 @dataclass
@@ -140,7 +145,8 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
             for part in unit.get("parts") or [unit]:
                 for shot in part["children"]:
                     by_shot[shot["shot"]] = dict(shot, category=part["category"])
-    by_shot.update(_singles(source, bounds, covered))
+    singles, keywords = _supplement_shots(source, bounds, covered)
+    by_shot.update(singles)
     spans = {n: item for item in protected for n in range(item.first_shot, item.last_shot + 1)}
     result, shots, folded = [], {}, {}
     for n, (a, b) in enumerate(zip(bounds, bounds[1:]), 1):
@@ -161,6 +167,8 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
                 errors.append(f"第 {n} 镜原料区间 [{start},{end}) 尚未覆盖完整")
             continue
         kind = "fragment" if end - start <= RESIDUAL_FRAMES else "shot"
+        if terms := keywords.get((start, end, data["name"])):
+            data = dict(data, search_terms=[*data.get("search_terms", []), *terms])
         item = Entry(kind, n, n, start, end, data, bool(span), slices)
         shots[n] = item
         result.append(item)
@@ -185,6 +193,9 @@ def entries(source, revision, protected, labels, pieces, originals, errors):
                         slices.append((piece, a, b))
         if not slices:
             return None
+        if keywords:
+            terms = [t for child in children for t in child.data.get("search_terms", [])]
+            unit = dict(unit, search_terms=list(dict.fromkeys([*unit.get("search_terms", []), *terms])))
         entry = Entry(kind, first, last, unit["start_frame"], unit["end_frame"],
                       unit, children[0].original, slices, children)
         result.append(entry)

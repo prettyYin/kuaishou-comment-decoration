@@ -35,7 +35,7 @@ def build(path: Path, db) -> Path:
     from app.models import ClipRevision, ClipSource
     from app.services.clip_actions import (
         Action, DemoPart, DemoSequence, Example, Portrait, PortraitCut, PortraitExample, PortraitOrigin,
-        PORTRAIT_CATEGORY, examples_path, publish, samples, signature,
+        PORTRAIT_CATEGORY, Word, examples_path, publish, samples, signature,
     )
     from app.services.clip_engine import RESIDUAL_FRAMES
     from app.services.clip_lab_storage import media_path
@@ -44,6 +44,7 @@ def build(path: Path, db) -> Path:
         source_id: int = Field(gt=0)
         version: int = Field(gt=0)
         shot: int = Field(gt=0)
+        keywords: list[Word] = Field(default_factory=list)
 
     class DisplayRun(BaseModel):
         source_id: int = Field(gt=0)
@@ -89,6 +90,7 @@ def build(path: Path, db) -> Path:
     if not training.examples and not training.display_runs and not training.portraits:
         raise ValueError("样本表为空，未替换本机动作词库")
     examples, memberships, sequences = {}, {}, []
+    action_keywords = []
     variants = {p.family_key: [] for p in training.portraits}
     if len(variants) != len(training.portraits):
         raise ValueError(f"同一画面的不同剪法请放在同一条{PORTRAIT_CATEGORY}标注下")
@@ -123,6 +125,11 @@ def build(path: Path, db) -> Path:
             if (item.source_id, item.version) == (sid, version):
                 record(item)
                 labels[item.shot] = item
+                if item.keywords:
+                    # A reused visual may carry a different narration in another cut.
+                    action_keywords.append(dict(content_sha256=source.content_sha256,
+                                                start_frame=bounds[item.shot - 1], end_frame=bounds[item.shot],
+                                                name=item.name, keywords=item.keywords))
         for index, run in enumerate(training.display_runs):
             if (run.source_id, run.version) != (sid, version):
                 continue
@@ -211,6 +218,7 @@ def build(path: Path, db) -> Path:
     dest = examples_path(training.brand_id, training.spu_id)
     dest.parent.mkdir(parents=True, exist_ok=True)
     publish(dest, dict(brand_id=training.brand_id, spu_id=training.spu_id, examples=list(examples.values()),
+                       action_keywords=action_keywords,
                        sequences=[s.model_dump() for s in sequences],
                        portraits=[p.model_dump() for p in portraits],
                        portrait_cuts=[c.model_dump() for c in corrections]))
