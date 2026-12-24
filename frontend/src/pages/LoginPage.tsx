@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Activity, ArrowRight, Lock, User } from "lucide-react";
 import { AuroraBackground } from "@/components/AuroraBackground";
@@ -10,13 +10,16 @@ import { useAuth } from "@/lib/auth";
 export function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
+  const requested = useLocation().state?.clipLab;
+  const destination = typeof requested === "string" && /^\/clip-lab(?:\/sources|\/library|\/outputs|\/review\/\d+|\/remix\/\d+(?:\/\d+)?)?\/?$/.test(requested)
+    ? requested : "/";
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   if (user) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={destination} replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -29,7 +32,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login(username.trim(), password);
-      navigate("/", { replace: true });
+      navigate(destination, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败，请检查账号或密码");
     } finally {

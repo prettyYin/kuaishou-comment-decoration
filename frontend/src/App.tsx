@@ -1,6 +1,7 @@
 import React from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ConfirmProvider } from "@/components/ConfirmDialog";
+import { ClipUploadQueue } from "@/components/ClipUploadQueue";
 import { Layout } from "@/components/Layout";
 import { RequirePermission } from "@/components/PermissionGate";
 import { ToastProvider } from "@/components/Toast";
@@ -11,6 +12,11 @@ import { AdminUsersRolesPage } from "@/pages/AdminUsersRolesPage";
 import { AuditLogsPage } from "@/pages/AuditLogsPage";
 import { BrandsSpuPage } from "@/pages/BrandsSpuPage";
 import { CommentLibraryPage } from "@/pages/CommentLibraryPage";
+import { ClipSourcesPage } from "@/pages/ClipSourcesPage";
+import { ClipLibraryPage } from "@/pages/ClipLibraryPage";
+import { ClipRemixPage } from "@/pages/ClipRemixPage";
+import { ClipOutputsPage } from "@/pages/ClipOutputsPage";
+import { ClipReviewPage } from "@/pages/ClipReviewPage";
 import { CreatorVisibilityPage } from "@/pages/CreatorVisibilityPage";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { FeishuGroupsPage } from "@/pages/FeishuGroupsPage";
@@ -21,6 +27,7 @@ import { SystemSettingsPage } from "@/pages/SystemSettingsPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) {
     return (
       <div className="min-h-screen bg-[var(--bg-primary)] flex items-center justify-center text-sm text-[var(--text-muted)]">
@@ -29,9 +36,15 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ clipLab: location.pathname }} />;
   }
   return <>{children}</>;
+}
+
+function ClipReviewRoute() {
+  const { can } = useAuth();
+  return can(PERMS.CLIP_LAB_IMPORT) || can(PERMS.CLIP_LAB_ANNOTATE)
+    ? <ClipReviewPage /> : <Navigate to="/clip-lab/library" replace />;
 }
 
 export function App() {
@@ -47,11 +60,27 @@ export function App() {
                 path="/"
                 element={
                   <RequireAuth>
-                    <Layout />
+                    <ClipUploadQueue><Layout /></ClipUploadQueue>
                   </RequireAuth>
                 }
               >
                 <Route index element={<DashboardPage />} />
+                <Route path="clip-lab" element={<Navigate to="/clip-lab/sources" replace />} />
+                <Route path="clip-lab/sources" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipSourcesPage /></RequirePermission>
+                } />
+                <Route path="clip-lab/library" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipLibraryPage /></RequirePermission>
+                } />
+                <Route path="clip-lab/review/:sourceId" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipReviewRoute /></RequirePermission>
+                } />
+                <Route path="clip-lab/outputs" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipOutputsPage /></RequirePermission>
+                } />
+                <Route path="clip-lab/remix/:sourceId/:jobId?" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipRemixPage /></RequirePermission>
+                } />
                 <Route
                   path="live"
                   element={

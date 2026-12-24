@@ -52,6 +52,8 @@ deploy_update.tar.gz
 *.bak
 *.pem
 *.key
+/*_api_key.txt
+/endpoint.txt
 *.pfx
 
 # IDE & OS Temp Files

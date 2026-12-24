@@ -14,6 +14,7 @@ class LoginRequest(BaseModel):
 
 
 class UserProfile(BaseModel):
+    clip_lab_dev: bool = False
     model_config = ConfigDict(from_attributes=True)
 
     id: int

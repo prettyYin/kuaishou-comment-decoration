@@ -10,6 +10,11 @@ from app.models.auth import (
     UserRole,
 )
 from app.models.base import Base, BigIntFK, BigIntPK, BigIntType, MYSQL_TABLE_ARGS, utcnow_naive
+from app.models.clip_lab import ClipGroupLabel, ClipJob, ClipRevision, ClipSource, ClipUpload
+from app.models.clip_library import (
+    ClipAsset, ClipAssetAction, ClipAssetGroup, ClipAssetMember, ClipAssetSearchTerm,
+    ClipLibraryImport, ClipLibraryMedia, ClipNameAllocation, ClipNameCounter, ClipOutputUsage,
+)
 from app.models.live import (
     FeishuNotificationGroup,
     FeishuSendLog,
@@ -59,6 +64,21 @@ __all__ = [
     "Brand",
     "UserBrand",
     "BrandSpu",
+    "ClipGroupLabel",
+    "ClipJob",
+    "ClipRevision",
+    "ClipSource",
+    "ClipUpload",
+    "ClipAsset",
+    "ClipAssetAction",
+    "ClipAssetGroup",
+    "ClipAssetMember",
+    "ClipAssetSearchTerm",
+    "ClipLibraryImport",
+    "ClipLibraryMedia",
+    "ClipNameAllocation",
+    "ClipNameCounter",
+    "ClipOutputUsage",
     "ExternalCredential",
     "CredentialPoolItem",
     "KuaishouOAuthAccount",
