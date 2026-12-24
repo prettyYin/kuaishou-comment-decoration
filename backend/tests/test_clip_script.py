@@ -36,6 +36,18 @@ def test_truncated_multibyte_cue_retries_only_that_interval_on_original_clock(tm
     assert len(calls) == 2 and result[-1] == (32, 35, "下一句")
     assert not any("态态" in text or "\ufffd" in text for _, _, text in result)
 
+    # Invalid UTF-8 alone must trigger recovery, even without a repeated phrase.
+    bad = ("1\r\n00:00:00,000 --> 00:00:01,000\r\n第一句\r\n\r\n"
+           "2\r\n00:00:01,000 --> 00:00:03,000\r\n看状态").encode()[:-1]
+    bad += "\r\n\r\n3\r\n00:00:03,000 --> 00:00:04,000\r\n最后一句\r\n".encode()
+    replacement = "1\n00:00:00,200 --> 00:00:01,800\n看状态\n".encode("utf-8-sig")
+    calls.clear()
+    assert voice._transcript(tmp_path / "speech.wav") == [
+        (0, 1, "第一句"), (1.2, 2.8, "看状态"), (3, 4, "最后一句")]
+    cut, = calls
+    assert float(cut[cut.index("-ss") + 1]) == 1
+    assert float(cut[cut.index("-t") + 1]) == 2
+
 
 def test_timed_speech_matched_subtitles_and_silent_copy():
     data = dict(speech=[[0, 2]], lines=[
