@@ -5,6 +5,7 @@
 .env.*
 !.env.example
 *_api_key.txt
+endpoint.txt
 
 # Python virtual environments, caches & local SQLite databases
 backend/.venv
