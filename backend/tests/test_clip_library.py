@@ -136,6 +136,9 @@ def test_search_export_reopen_retry_and_scope(scene, db_session, client, tmp_pat
         out = engine._index(video)
         assert out["has_audio"] and out["duration_ms"] == round((b-a)*1000/30)
         assert client.post(path, headers=h).content == response.content
+        playback = f"{URL}/{asset['id']}/playback"
+        assert client.get(playback, headers=h).content == response.content
+        assert client.get(playback, headers=operator_headers).status_code in (403, 404)
     root = ready(db, tmp_path, s, rev, info, None)
     missing = root / "clips/clip_00000001.mp4"
     data = missing.read_bytes()

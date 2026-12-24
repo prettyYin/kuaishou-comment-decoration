@@ -39,7 +39,10 @@ export function DownloadAsset({ item, compact = false }: { item: Asset; compact?
   </button>;
 }
 
-function useAssetMedia(item: Asset, part: "preview" | "cover", enabled = true) {
+function useAssetMedia(item: Asset, part: "preview" | "cover" | "playback", enabled = true) {
+  const { can } = useAuth();
+  const edition = part === "playback" && (item.kind === "fragment" || !can(PERMS.CLIP_LAB_EXPORT))
+    ? "preview" : part;
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -49,21 +52,21 @@ function useAssetMedia(item: Asset, part: "preview" | "cover", enabled = true) {
     if (!enabled) return;
     const controller = new AbortController();
     let src = "";
-    library.media(item, part, controller.signal).then(file => {
+    library.media(item, edition, controller.signal).then(file => {
       if (!controller.signal.aborted) {
         src = URL.createObjectURL(file);
         setUrl(src);
       }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message || "加载媒体失败"); });
     return () => { controller.abort(); if (src) URL.revokeObjectURL(src); };
-  }, [item.id, item.segment, item.original, part, enabled, retry]);
+  }, [item.id, item.segment, item.original, edition, enabled, retry]);
   return { url, error, retry: () => setRetry(n => n + 1), fail: () => setError("无法播放该片段") };
 }
 
 export function AssetMedia({ item, player = false, suspended = false }: {
   item: Asset; player?: boolean; suspended?: boolean;
 }) {
-  const { url, error, retry, fail } = useAssetMedia(item, player ? "preview" : "cover");
+  const { url, error, retry, fail } = useAssetMedia(item, player ? "playback" : "cover");
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = video.current;
@@ -91,7 +94,7 @@ function Thumbnail({ item }: { item: Asset }) {
   const [visible, setVisible] = useState(false);
   const [mode, setMode] = useState<"idle" | "waiting" | "hover" | "open">("idle");
   const cover = useAssetMedia(item, "cover", visible);
-  const preview = useAssetMedia(item, "preview", mode === "hover" || mode === "open");
+  const preview = useAssetMedia(item, mode === "open" ? "playback" : "preview", mode === "hover" || mode === "open");
   useEffect(() => {
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) {

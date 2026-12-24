@@ -1,5 +1,6 @@
 """One server-side selection for preview, export and subsequent downloads."""
 from contextlib import contextmanager
+from datetime import timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -107,10 +108,26 @@ def _visible(db, user, job):
 
 
 @router.get("/sources/{source_id}/remixes")
-def recent(source_id: int, db: DB, user: Reader) -> list[int]:
+def recent(source_id: int, db: DB, user: Reader, details: bool = False) -> list[int] | list[dict]:
     source = _one(db, user, source_id, ready=True)[0]
     stmt = select(ClipJob).filter_by(source_id=source.id, kind="remix").order_by(ClipJob.id.desc())
-    return [job.id for job in db.scalars(stmt.limit(20)) if _visible(db, user, job)]
+    if not details:
+        return [job.id for job in db.scalars(stmt.limit(20)) if _visible(db, user, job)]
+    # The picker links to playable movies, never queued tasks or failed attempts.
+    items = []
+    for job in db.scalars(stmt.filter_by(status="ready").limit(20)):
+        if not _visible(db, user, job):
+            continue
+        out = db.get(ClipOutput, job.id)
+        created = job.created_at.replace(tzinfo=timezone.utc).astimezone(timezone(timedelta(hours=8)))
+        changes = [row for row in job.result["plan"]["positions"] if row["replacement"]]
+        description = "多镜试片" if len(changes) > 1 else "历史试片"
+        if len(changes) == 1:
+            first, last = changes[0]["first_shot"], changes[0]["last_shot"]
+            description = f"第 {first} 镜试片" if first == last else f"第 {first}～{last} 镜试片"
+        items.append(dict(id=job.id, filename=out.filename if out else None, description=description,
+                          created=(out.submitted if out else created).strftime("%m月%d日 %H:%M:%S")))
+    return items
 
 
 @router.get("/remixes/{job_id}")

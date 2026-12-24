@@ -7,13 +7,14 @@ import { remixClock } from "@/lib/remixClock";
 import { ShotManager } from "@/components/clip-lab/ShotManager";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
-import { remix, type Position, type RemixJob } from "@/lib/clipRemix";
+import { remix, type Position, type RecentMovie, type RemixJob } from "@/lib/clipRemix";
 import { percent, seconds, selection, studio, type Output, type Pins, type Snapshot } from "@/lib/clipStudio";
 
 const secondary = "theme-btn-secondary inline-flex items-center justify-center gap-2 px-3 h-9 rounded-xl text-sm disabled:opacity-50";
 const primary = "theme-btn-primary inline-flex items-center justify-center gap-2 px-4 h-10 rounded-xl font-medium text-sm disabled:opacity-50";
 const path = (source: number) => "/clip-lab/remix/" + source;
-const message = (e: unknown) => e instanceof Error ? e.message : "请求失败，请重试";
+const message = (e: unknown) => e instanceof Error ?
+  (e.message === "原片、文稿或候选素材已变化，请重新匹配" ? "这份方案用到的内容已更新，请回到原片重新生成。" : e.message) : "请求失败，请重试";
 
 export function ClipRemixPage() {
   const { sourceId, jobId } = useParams();
@@ -28,13 +29,13 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
   const navigate = useNavigate();
   const allowed = can(PERMS.CLIP_LAB_EXPORT);
   const [pins, setPins] = useState<Pins>();
-  const [trial, setTrial] = useState(false);
   const [data, setData] = useState<Snapshot>();
   const [job, setJob] = useState<RemixJob>();
   const [record, setRecord] = useState<Output>();
   const [previous, setPrevious] = useState<number>();
-  const [recent, setRecent] = useState<number[]>([]);
-  const [jump, setJump] = useState<{ row: Position; play?: boolean }>();
+  const [recent, setRecent] = useState<RecentMovie[]>([]);
+  const [playingKey, setPlayingKey] = useState<string>();
+  const [jump, setJump] = useState<{ row: Position; play?: string }>();
   const [focus, setFocus] = useState<Position>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -77,9 +78,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           if (seq !== sequence.current) return;
           setRecord(current);
         }
-        const dev = task?.plan.trial ?? false;
-        setTrial(dev);
-        const next = await studio.plan(source, { trial: dev, parent }, id);
+        const next = await studio.plan(source, { parent }, id);
         if (seq !== sequence.current) return;
         setData(next);
         setJump({ row: (task?.plan || next.plan).positions[0] });
@@ -93,18 +92,16 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     return () => { ++sequence.current; ctrl.abort(); clearTimeout(timer); clearTimeout(delay.current); };
   }, [source, id, parent, retry]);
 
-  async function refresh(body: object, dev = trial) {
+  async function refresh(body: object) {
     const seq = ++sequence.current;
-    setTrial(dev);
     setBusy(true);
     setError("");
     try {
-      const next = await studio.plan(source, { trial: dev, parent, ...body }, id);
+      const next = await studio.plan(source, { parent, ...body }, id);
       if (seq !== sequence.current) return;
       setData(next);
-      setTrial(dev);
     } catch (e) {
-      if (seq === sequence.current) { setTrial(trial); setError(message(e)); }
+      if (seq === sequence.current) setError(message(e));
     }
     finally { if (seq === sequence.current) { setLevel(undefined); setBusy(false); } }
   }
@@ -163,7 +160,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     setBusy(true);
     setError("");
     try {
-      const res = await studio.generate(source, { trial, parent, count: n, version: data.version,
+      const res = await studio.generate(source, { trial: false, parent, count: n, version: data.version,
         token: data.plan.token, confirm_pins: data.conflict, selection: selection(data.plan), interval: widen ? [low, high] : undefined });
       navigate("/clip-lab/outputs?batch=" + res.batch);
     } catch (e) { setError(message(e)); }
@@ -173,14 +170,17 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
     <header className="flex flex-wrap items-center gap-3">
       <Link className={secondary} to="/clip-lab/sources"><ArrowLeft size={15} />成片库</Link>
       <div className="min-w-0 flex-1 basis-48">
-        <h1 className="text-xl font-bold">{id ? "成片对照 #"+id : parent ? "迭代成片 #"+parent : "智能裂变"}</h1>
+        <h1 className="text-xl font-bold">{id ? "成片对照" : parent ? "迭代成片" : "智能裂变"}</h1>
         <p className="theme-text-muted text-xs truncate mt-1">{plan && (ready ? "成片 " : "预计成片 ") + clock(remixClock(plan).duration) + " · "}{record?.filename || plan?.original_name}</p>
       </div>
       <Link className={secondary} to="/clip-lab/outputs">裂变成片库</Link>
-      {recent.length > 0 && <select className="theme-select text-sm rounded-xl px-2 h-9" value={id || 0}
+      {recent.length > 0 && <select className="theme-select max-w-[min(80vw,18rem)] text-sm rounded-xl px-2 h-9" value={id || 0}
         aria-label="最近生成" onChange={e => navigate(path(source) + (e.target.value === "0" ? "" : "/" + e.target.value))}>
         <option value={0}>{id ? "回到原片" : "最近生成"}</option>
-        {Array.from(new Set(id ? [id,...recent] : recent)).map(n => <option key={n} value={n}>成片 #{n}</option>)}
+        {id && !recent.some(movie => movie.id === id) && <option value={id}>{record?.filename || "当前成片"}</option>}
+        {recent.map(movie => <option key={movie.id} value={movie.id}>
+          {movie.filename || movie.description + " · " + movie.created}
+        </option>)}
       </select>}
       {!id && <button className={secondary} disabled={busy} onClick={reload}><RefreshCw size={15} />重新匹配</button>}
       {ready && allowed && id && <>
@@ -189,11 +189,12 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       </>}
     </header>
     {error && <div className="badge-amber rounded-xl p-3 text-sm flex items-center flex-wrap gap-3">{error}
-      <button className={secondary} onClick={reload}>刷新</button>
-      {!data && pins?.pins.map(p => <button key={p.key} className={secondary} onClick={() => pin(p.key, true)}>解绑 {p.name} · {p.key}</button>)}
+      {id || parent ? <Link className={secondary} to={path(source)}>回到原片</Link> :
+        <button className={secondary} disabled={busy} onClick={reload}>重新匹配</button>}
+      {!id && !data && pins?.pins.map(p => <button key={p.key} className={secondary} onClick={() => pin(p.key, true)}>解绑 {p.name} · {p.key}</button>)}
     </div>}
     {busy && !data && <p className="theme-text-muted text-sm flex gap-2 items-center"><LoaderCircle size={16} className="animate-spin" />正在核对素材及可用组合…</p>}
-    {job && !ready && <p className="text-sm">任务 #{id} · {job.progress}%</p>}
+    {job && !ready && <p className="text-sm">生成进度 {job.progress}%</p>}
     {data && plan && <section className="glass-panel rounded-2xl p-4 space-y-3">
       <div className="flex flex-wrap gap-x-6 gap-y-3 items-center">
         {id && !record ? <span className="text-sm theme-text-muted">历史试片 · 未记录重复度</span> : <div>
@@ -216,7 +217,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           <p className="text-xs theme-text-muted">已固定 {data.pins.length} 项 · 替换 {plan.replaced} 处</p>
         </div>
         {record?.parent_available && <button className={secondary} onClick={() => setPrevious(previous ? undefined : record.parent || undefined)}>
-          {previous ? "对照最初原片" : "对照上版 #" + record.parent}</button>}
+          {previous ? "对照最初原片" : "对照上版"}</button>}
         {!id && allowed && <div className="flex items-center gap-3">
           <div className="flex items-center h-10 border border-[var(--border-strong)] rounded-xl">
             <button aria-label="减少数量" className="p-2" onClick={() => setAmount(String(Math.max(1,count-1)))}><Minus size={14} /></button>
@@ -230,9 +231,6 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
         </div>}
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs theme-text-muted items-center">
-        {pins?.development && !id && <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={trial} disabled={busy} onChange={() => refresh({}, !trial)} />开发对照 · 允许未清洗的局部素材</label>}
-        {trial && <span className="text-amber-600">可能带原字幕，与原声文字不一致{(!id || record) && " · 计入引用及避重"}</span>}
         {!id && <>
           {data.excess && <span>原有同源画面超限，禁止继续添加</span>}
           {data.conflict && <span>固定画面与上版不同，生成前需确认</span>}
@@ -251,11 +249,11 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       </p>}
     </section>}
     {plan && jump && (!id || ready) && <div className="grid gap-4 lg:grid-cols-[minmax(0,1.08fr)_minmax(375px,1fr)]">
-      <RemixPlayer plan={plan} ready={ready ? id : parent} previous={previous} jump={jump} pinned={data?.pinned}
+      <RemixPlayer plan={plan} ready={ready ? id : parent} previous={previous} jump={jump} onPlayback={setPlayingKey} pinned={id && !record ? [] : data?.pinned}
         selection={new Set(plan.positions.filter(r => r.replacement).map(r => r.start_frame))}
         choose={row => { setJump({ row }); setFocus({ ...row }); }} />
       {data && <ShotManager data={data} plan={plan} result={!!id} busy={busy} focus={focus} pin={pin}
-        jump={(row, play) => setJump({ row, play })} />}
+        playingKey={playingKey} readOnly={!!id && !record} jump={(row, play) => setJump({ row, play })} />}
     </div>}
     {range && data && <Modal open title="当前重复度的组合不足" onClose={() => setRange(false)}>
       <p className="text-sm leading-6">已选 {count} 条，{percent(value/data.total)} 最多生成 {capacity} 条。

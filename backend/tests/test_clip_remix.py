@@ -173,10 +173,22 @@ def test_trial_only_with_permission_and_no_credit_for_download(
     unlock(client, h, source)
     plan = client.get(url + "?trial=true", headers=h).json()
     job = client.post(url, headers=h, json=dict(token=plan["token"], trial=True, starts=[0])).json()
+    assert client.get(url+"es?details=true", headers=h).json() == []
     assert clip_worker.process_one()
     link = f"{API}/remixes/{job['id']}"
     db_session.get(ClipAsset, plan["positions"][0]["replacement"]["asset_id"]).active = False
     db_session.commit()
+    recent, = client.get(url+"es?details=true", headers=h).json()
+    assert recent["id"] == job["id"] and recent["created"] and not recent["filename"]
+    assert recent["description"] == "第 1 镜试片"
+    studio = f"{API}/studio/{source.id}"
+    response = client.post(studio+"/plan", params={"result": job["id"]}, json={}, headers=h)
+    assert response.is_success, response.text
+    assert response.json()["tree"][0]["children"] == []
+    assert response.json()["tree"][0]["speech"] == plan["positions"][0]["speech"]
+    # Retired material can still be watched, never silently pinned to a new plan.
+    pin = dict(key="0-60", job=job["id"], version=response.json()["version"])
+    assert client.post(studio+"/locks", json=pin, headers=h).status_code == 409
     assert client.get(link+"/preview", headers=h).content[4:8] == b"ftyp"
     assert client.post(link+"/exports", headers=h).content[4:8] == b"ftyp"
     assert not db_session.scalar(select(ClipOutputUsage))
@@ -185,6 +197,7 @@ def test_trial_only_with_permission_and_no_credit_for_download(
     assert client.get(link+"/preview", headers=h).status_code == 404
     assert client.post(link+"/exports", headers=h).status_code == 404
     assert client.get(url+"es", headers=h).json() == []
+    assert client.get(url+"es?details=true", headers=h).json() == []
 
 
 def test_closest_approved_segment_wins_and_keeps_exact_slice(

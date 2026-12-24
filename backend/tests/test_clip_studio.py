@@ -69,6 +69,9 @@ def test_studio_batches(pair, client, db_session, super_admin_headers, operator_
     assert db.get(ClipJob, a).status == "ready", db.get(ClipJob, a).error
     assert out.filename.endswith("遮瑕液(红脉工坊)-1.mp4")
     assert db.get(ClipOutput, b).filename.endswith("-2.mp4")
+    choices = client.get(f"{API}/sources/{out.source_id}/remixes?details=true", headers=h).json()
+    assert [item["id"] for item in choices] == [b, a]
+    assert choices[-1]["filename"] == out.filename
     records = client.get(ROOT+"/outputs", headers=h).json()["items"]
     assert [v["id"] for v in records] == [c, b, a]
     assert all(v["trial"] for v in records)

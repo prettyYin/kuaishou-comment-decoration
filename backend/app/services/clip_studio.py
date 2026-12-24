@@ -98,7 +98,12 @@ def donor_children(inputs, row):
     v = row.replacement
     if not v or v.whole:
         return []
-    donor = inputs.donor(match.View(inputs.assets[v.asset_id], v.segment))
+    # A sealed movie survives catalogue changes. Fall back to the saved
+    # interval rather than expanding it against a different donor revision.
+    asset = inputs.assets.get(v.asset_id)
+    if not asset or asset.source_id != v.source_id or inputs.sources[asset.source_id].version != v.version:
+        return []
+    donor = inputs.donor(match.View(asset, v.segment))
     points = [v.start_frame, *(x for x in donor.revision.cuts if v.start_frame < x < v.end_frame), v.end_frame]
     if len(points) < 3:
         return []
@@ -371,6 +376,7 @@ class Studio:
         return result
 
     def tree(self, result=None):
+        saved = {(r.start_frame, r.end_frame): r for r in result.positions} if result else {}
         actual = {row.start_frame: row for row in result.positions if row.replacement} if result else {
             g[0].row.start_frame: g[0].row for g in self.groups
             if g[0].pinned and not g[0].slot and g[0].row.replacement}
@@ -381,9 +387,10 @@ class Studio:
                             first=e.first, last=e.last, children=[], speech=row.replacement.speech)
             children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind != "kol"
                         else [node(c) for c in e.children])
+            original = saved.get((e.start, e.end))
             return dict(key=code(e), start_ms=self.main.times[e.start], end_ms=self.main.times[e.end],
                         name=e.data["name"], first=e.first, last=e.last, children=children,
-                        speech=self.main.speech(e.start, e.end, display=True))
+                        speech=original.speech if original else self.main.speech(e.start, e.end, display=True))
         roots = {r.start_frame: self.nodes[f"{r.start_frame}-{r.end_frame}"] for r in self.ranges}
         return [node(roots.get(e.start, e)) for e in self.entries
                 if not any(r.start_frame < e.start < r.end_frame for r in self.ranges)]

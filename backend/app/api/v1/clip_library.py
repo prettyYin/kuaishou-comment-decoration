@@ -351,6 +351,7 @@ def preview(asset_id: int, user: Reader, db: DB, segment: int | None = None) -> 
     return _file(db, _view(asset, segment).media(), source, "preview")
 
 
+@router.get("/{asset_id}/playback")
 @router.post("/{asset_id}/exports")
 def export(asset_id: int, user: Exporter, db: DB, segment: int | None = None) -> FileResponse:
     asset, source = _one(db, user, asset_id)

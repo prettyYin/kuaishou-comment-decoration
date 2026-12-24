@@ -42,6 +42,13 @@ export interface Plan {
   token: string;
 }
 
+export interface RecentMovie {
+  id: number;
+  filename: string | null;
+  description: string;
+  created: string;
+}
+
 export interface RemixJob {
   id: number;
   status: "queued" | "processing" | "ready" | "failed" | "cancelled";
@@ -61,7 +68,7 @@ export const remix = {
   create: (plan: Plan, starts: number[]) =>
     api.post<RemixJob>(source(plan.source_id), { token: plan.token, trial: plan.trial, starts }),
   recent: (id: number, signal: AbortSignal) =>
-    apiRequest<number[]>(source(id) + "es", { signal }),
+    apiRequest<RecentMovie[]>(source(id) + "es", { params: { details: true }, signal }),
   status: (id: number, signal: AbortSignal) => apiRequest<RemixJob>(output(id), { signal }),
   preview: (id: number, signal: AbortSignal) =>
     apiRequest<Blob>(output(id) + "/preview", { binary: true, signal }),

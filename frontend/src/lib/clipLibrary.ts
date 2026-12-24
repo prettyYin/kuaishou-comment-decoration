@@ -64,7 +64,7 @@ export const library = {
     apiRequest<AssetDetail>(base + "/" + item.id, { params: { search, segment: item.segment ?? undefined }, signal }),
   related: (id: number, signal: AbortSignal) =>
     apiRequest<Related>(base + "/" + id + "/related", { signal }),
-  media: (item: Asset, part: "cover" | "preview", signal: AbortSignal) =>
+  media: (item: Asset, part: "cover" | "preview" | "playback", signal: AbortSignal) =>
     apiRequest<Blob>(base + "/" + item.id + "/" + part, {
       params: { segment: item.segment ?? undefined }, binary: true, signal,
     }),

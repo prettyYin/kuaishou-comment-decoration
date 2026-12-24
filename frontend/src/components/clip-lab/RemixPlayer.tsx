@@ -27,18 +27,21 @@ type Props = {
   previous?: number;
   pinned?: number[];
   selection: Set<number>;
-  jump: { row: Position; play?: boolean };
+  jump: { row: Position; play?: string };
+  onPlayback: (key?: string) => void;
   choose: (row: Position) => void;
 };
 
-export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jump, choose }: Props) {
+export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jump, choose, onPlayback }: Props) {
   const left = useRef<HTMLVideoElement>(null);
   const right = useRef<HTMLVideoElement>(null);
-  const stop = useRef<number | undefined>(undefined);
+  const segment = useRef<{ key: string; end: number } | undefined>(undefined);
   const [ms, setMs] = useState(0);
   const [times, setTimes] = useState<number[]>([]);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [hasAudio, setHasAudio] = useState(plan.has_audio);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [urls, setUrls] = useState<string[]>([]);
@@ -47,8 +50,6 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
   const compare = remixClock(reference);
   const master = remixClock(rendered);
   const total = master.duration || plan.positions[plan.positions.length - 1].end_ms;
-  const current = plan.positions.find(row => row.end_ms > ms) ?? plan.positions[plan.positions.length - 1];
-  const active = selection.has(current.start_frame);
   const index = frameAt(times, ms);
 
   useEffect(() => {
@@ -57,12 +58,15 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
     setUrls([]);
     setError("");
     setPlaying(false);
+    segment.current = undefined;
+    onPlayback();
     Promise.all([clipApi.detail(plan.source_id), previous ? remix.preview(previous, ctrl.signal) : clipApi.preview(plan.source_id, ctrl.signal),
       ready ? remix.preview(ready, ctrl.signal) : null, previous ? remix.status(previous, ctrl.signal) : null,
       ready ? remix.status(ready, ctrl.signal) : null]).then(([source, original, changed, refJob, outputJob]) => {
       if (ctrl.signal.aborted) return;
       if (source.version !== plan.version) throw new Error("原片已变化，请重新匹配");
       setTimes(source.frame_times_ms);
+      setHasAudio(outputJob?.plan.has_audio ?? source.has_audio);
       setReference(refJob?.plan);
       setRendered(outputJob?.plan);
       sources.push(URL.createObjectURL(original));
@@ -75,12 +79,18 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
     };
   }, [plan.source_id, plan.version, ready, previous, retry]);
 
+  useEffect(() => {
+    const video = right.current ?? left.current;
+    if (video) video.volume = volume;
+  }, [urls, volume]);
+
   function pause() {
     left.current?.pause();
     right.current?.pause();
     if (right.current) setMs(master.original(right.current.currentTime * 1000));
     else if (left.current) setMs(left.current.currentTime * 1000);
     setPlaying(false);
+    onPlayback();
   }
   function play() {
     if (!left.current) return;
@@ -91,7 +101,7 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
   }
   function seek(value: number) {
     pause();
-    stop.current = undefined;
+    segment.current = undefined;
     const at = Math.max(0, Math.min(value, plan.positions.at(-1)!.end_ms));
     if (left.current) left.current.currentTime = compare.output(at) / 1000;
     if (right.current) right.current.currentTime = master.output(at) / 1000;
@@ -100,9 +110,15 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
 
   useEffect(() => {
     if (!urls.length) return;
+    const video = right.current ?? left.current;
+    if (jump.play && segment.current?.key === jump.play && video && !video.ended) {
+      if (video.paused) play();
+      else pause();
+      return;
+    }
     seek(jump.row.start_ms + 0.1);
     if (jump.play) {
-      stop.current = jump.row.end_ms;
+      segment.current = { key: jump.play, end: jump.row.end_ms };
       play();
     }
   }, [jump, urls]);
@@ -115,9 +131,9 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
       if (!video) return;
       const t = master.original(video.currentTime * 1000);
       setMs(t);
-      if (stop.current !== undefined && t >= stop.current) {
-        stop.current = undefined;
-        pause();
+      if (segment.current && t >= segment.current.end) {
+        // End is exclusive. Hold the frame before the next shot's cut.
+        seek(segment.current.end - 1);
         return;
       }
       const other = left.current;
@@ -139,18 +155,24 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
       <h2 className="font-medium">{ready ? "同步对照" : "原片预览"}</h2>
       <span className="theme-text-muted text-xs">{ready ? "成片声音 · " : ""}原片第 {index} 帧</span>
     </header>
-    <div className="flex bg-black/95 relative h-[min(50vh,540px)] min-h-56">
+    <div className="flex bg-black/95 relative h-[clamp(220px,calc(100dvh-370px),680px)] max-lg:h-[42vh]">
       {error ? <button className="text-sm m-auto text-white/90" onClick={() => setRetry(n => n+1)}>{error} · 重试</button> :
         !urls.length ? <span className="m-auto text-white/75 inline-flex items-center gap-2 text-sm">
           <LoaderCircle className="animate-spin" size={18} />正在载入预览…</span> :
           urls.map((url, i) => <div className="flex-1 min-w-0 relative" key={url}>
             <video className="w-full h-full object-contain" ref={i ? right : left} src={url} playsInline
-              muted={Boolean(ready && !i) || muted} preload="auto" onPlay={Boolean(i) === !!ready ? () => setPlaying(true) : undefined}
-              onEnded={Boolean(i) === !!ready ? pause : undefined} onError={() => setError("无法解码预览")} />
+              muted={Boolean(ready && !i) || muted || volume === 0} preload="auto"
+              onPlaying={Boolean(i) === !!ready ? () => {
+                setPlaying(true);
+                onPlayback(segment.current?.key);
+              } : undefined}
+              onPause={Boolean(i) === !!ready ? e => { if (e.currentTarget.paused) pause(); } : undefined}
+              onEnded={Boolean(i) === !!ready ? () => { segment.current = undefined; pause(); } : undefined}
+              onError={() => { pause(); setError("无法解码预览"); }} />
             <button className="absolute inset-0" aria-label={(playing ? "暂停" : "播放") + (i ? "替换预览" : "原片")}
               onClick={() => playing ? pause() : play()}>
               <span className="absolute left-2 top-2 text-xs rounded-md py-1 px-2 bg-black/65 text-white">
-                {i ? (plan.trial ? "开发对照" : "新成片") : previous ? "上版" : "原片"}
+                {i ? "成片" : previous ? "上版" : "原片"}
               </span>
             </button>
           </div>)}
@@ -172,16 +194,20 @@ export function RemixPlayer({ plan, ready, previous, pinned = [], selection, jum
           onClick={() => playing ? pause() : play()}>{playing ? <Pause size={16} /> : <Play size={16} />}</button>
         <button className={button} title="下一帧" disabled={index >= times.length-1} onClick={() => seek(times[index+1] + .1)}><StepForward size={16} /></button>
         <span className="tabular-nums text-xs ml-1">{clock(master.output(ms))} <span className="theme-text-muted">/ {clock(total)}</span></span>
-        {plan.has_audio && <button title={muted ? "打开原声" : "静音"} className={button + " ml-auto"}
-          onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button>}
+        {hasAudio && <div className="ml-auto flex items-center gap-1">
+          <button title={muted || !volume ? "取消静音" : "静音"} aria-label={muted || !volume ? "取消静音" : "静音"}
+            className={button} onClick={() => {
+              if (!volume) setVolume(1);
+              setMuted(volume > 0 && !muted);
+            }}>{muted || !volume ? <VolumeX size={16} /> : <Volume2 size={16} />}</button>
+          <input type="range" aria-label="音量" min={0} max={100} value={muted ? 0 : Math.round(volume*100)}
+            className="w-20 cursor-pointer accent-[var(--accent-1)]" onChange={e => {
+              setVolume(Number(e.target.value)/100);
+              setMuted(false);
+            }} />
+          <span className="text-xs tabular-nums theme-text-muted w-9 text-right">{muted ? 0 : Math.round(volume*100)}%</span>
+        </div>}
       </div>
-      <div className="text-xs mt-3 flex items-center flex-wrap gap-2">
-        <strong>{shotLabel(current)}</strong>
-        <span className={active ? "theme-text-accent" : "theme-text-muted"}>
-          {active ? (ready ? "已替换" : "已选") : "保留"} · {current.name}
-        </span>
-      </div>
-      <p className="text-sm mt-2 leading-6 min-h-6">{ready && current.replacement?.whole ? current.replacement.speech : current.speech}</p>
     </div>
   </section>;
 }
