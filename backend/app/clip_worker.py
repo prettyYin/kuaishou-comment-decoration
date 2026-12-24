@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import database
@@ -82,6 +82,34 @@ def _thumbnail_backlog():
         yield True
 
 
+class _RemixTurns:
+    """Only the order of users is local to the single consumer. Jobs stay in SQL."""
+
+    def __init__(self):
+        self.waiting: list[int] = []
+        self.last: int | None = None
+
+    def order(self, heads: dict[int, int]) -> list[int]:
+        # Keep existing waiters ahead of newcomers. Add the previous runner
+        # last, so a new user arriving during a long render gets a turn.
+        order = [user for user in self.waiting if user in heads]
+        known = set(order)
+        order.extend(user for user in heads if user not in known and user != self.last)
+        if self.last in heads:
+            order.append(self.last)
+        return order
+
+    def claimed(self, order: list[int]) -> None:
+        self.last, self.waiting = order[0], order[1:]
+
+    def reset(self) -> None:
+        self.waiting.clear()
+        self.last = None
+
+
+_turns = _RemixTurns()
+
+
 def _claim() -> tuple[int, int] | None:
     """Claim in a short conditional update. A restarted worker can reclaim an expired lease."""
     now = utcnow_naive()
@@ -90,18 +118,34 @@ def _claim() -> tuple[int, int] | None:
         (ClipJob.status == "processing") & (ClipJob.lease_until < now),
     )
     with database.SessionLocal() as db:
-        pending = (select(ClipJob.id, ClipJob.attempt).where(available, ClipJob.kind.in_(SUPPORTED_JOBS))
+        pending = (select(ClipJob.id, ClipJob.attempt, ClipJob.kind).where(available, ClipJob.kind.in_(SUPPORTED_JOBS))
                    .order_by(ClipJob.kind == "mediakit", ClipJob.kind.in_(("recommend", "script")), ClipJob.id))
         row = db.execute(pending.limit(1)).first()
-        if row and (output := db.get(ClipOutput, row.id)):
+        order = []
+        if row is None:
+            _turns.reset()
+            return None
+        if row.kind == "remix":
             free = shutil.disk_usage(settings.CLIP_MEDIA_ROOT).free
-            if output.estimate > free:
-                # Keep the reservation. Other, smaller tasks can still run.
-                row = db.execute(pending.where(~ClipJob.id.in_(select(ClipOutput.job_id)
-                                 .where(ClipOutput.estimate > free))).limit(1)).first()
+            fits = ~ClipJob.id.in_(select(ClipOutput.job_id).where(ClipOutput.estimate > free))
+            # One runnable head per creator, across all batches and originals.
+            # Exclude oversized jobs before grouping, retaining their reservations.
+            first = func.min(ClipJob.id)
+            heads = dict(db.execute(select(ClipJob.created_by, first).where(
+                available, ClipJob.kind == "remix", fits
+            ).group_by(ClipJob.created_by).order_by(first)).all())
+            if row.id not in heads.values():
+                # A blocked first job must not move a later remix ahead of
+                # the next eligible analysis/export job.
+                row = db.execute(pending.where(fits).limit(1)).first()
+            if heads and row and row.kind == "remix":
+                order = _turns.order(heads)
+                chosen = heads[order[0]]
+                if chosen != row.id:
+                    row = db.execute(pending.where(ClipJob.id == chosen)).first()
         if row is None:
             return None
-        job_id, attempt = row
+        job_id, attempt = row.id, row.attempt
         result = db.execute(
             update(ClipJob)
             .where(ClipJob.id == job_id, available, ClipJob.attempt == attempt)
@@ -109,6 +153,8 @@ def _claim() -> tuple[int, int] | None:
                     progress=10, error=None)
         )
         db.commit()
+        if result.rowcount and order:
+            _turns.claimed(order)
         return (job_id, attempt + 1) if result.rowcount else None
 
 
