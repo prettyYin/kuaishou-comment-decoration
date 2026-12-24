@@ -63,11 +63,13 @@ export function ShotManager({ data, plan, busy, result, focus, pin, jump }: Prop
           {expand ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</button> : <span className="w-2" />}
         <button className="min-w-0 flex-1 text-left" onClick={() => locate(false)}>
           <span className="flex items-center gap-2 text-xs theme-text-muted flex-wrap">
-            <span>{label}</span><span className="tabular-nums">{clock(n.start_ms)} · {seconds((n.end_ms-n.start_ms)/1000)}</span>
+            <span>{label}</span><span className="tabular-nums">{clock(n.start_ms)} · {seconds((result && own && change?.whole ? change.duration_ms : n.end_ms-n.start_ms)/1000)}</span>
           </span>
             {n.speech && !(expand && children.length) && <span className="block text-sm leading-relaxed mt-1 whitespace-pre-wrap break-words"
               aria-label="原片口播稿">{n.speech}</span>}
-          {change ? <span className="text-xs mt-1 block theme-text-accent break-all">
+          {change?.whole ? <span className="text-xs mt-1 block theme-text-muted break-all">
+            {change.original_name} · 整段原声 · {seconds(change.duration_ms/1000)}
+          </span> : change ? <span className="text-xs mt-1 block theme-text-accent break-all">
             → {change.original_name} · 第 {change.first_shot}{change.last_shot !== change.first_shot && "～"+change.last_shot} 镜 · {change.speed.toFixed(2)}×
           </span> : own && <span className="block text-xs mt-1 theme-text-muted">{row.reason}</span>}
         </button>

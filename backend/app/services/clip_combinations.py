@@ -14,6 +14,7 @@ class Pick:
     repeat: int
     pinned: bool = False
     slot: str | None = None
+    whole: bool = False
 
     @property
     def at(self):
@@ -37,16 +38,35 @@ class Space:
     new placement uses that source, the hard two-placement limit applies.
     """
     def __init__(self, groups, history):
-        self.fixed = [g[0] for g in groups if len(g) == 1]
-        self.groups = [g for g in groups if len(g) > 1]
+        # A whole option at the first shot jumps past every child. Even a
+        # single-option child is conditional, so it cannot enter the fixed sum.
+        self.fixed, self.groups = [], []
+        covered = -1
+        for group in groups:
+            if len(group) == 1 and not group[0].whole and group[0].row.start_frame >= covered:
+                self.fixed.append(group[0])
+            else:
+                self.groups.append(group)
+            if group[0].whole:
+                covered = group[0].row.end_frame
+        self.after = {}
+        for i, group in enumerate(self.groups):
+            if group[0].whole:
+                end = group[0].row.end_frame
+                self.after[i] = next((j for j in range(i+1, len(self.groups))
+                                      if self.groups[j][0].row.start_frame >= end), len(self.groups))
         self.offset = sum(p.repeat for p in self.fixed)
         self.changed = any(p.row.replacement for p in self.fixed)
         self.future = [set() for _ in range(len(self.groups)+1)]
         for n in reversed(range(len(self.groups))):
             self.future[n] = self.future[n+1].union(*(p.origins for p in self.groups[n]))
         base = Counter(k for p in self.fixed for k in p.origins)
+        replaced = {k for p in self.fixed if p.row.replacement for k in p.origins
+                    if isinstance(k, str) and k.startswith(("person/", "whole/"))}
+        if any(base[k] > 1 for k in replaced):
+            raise ValueError("已固定的整段画面与其他推荐人或素材重复，请先解除固定")
         self.excess = any(n > 2 for n in base.values())
-        self.start = tuple(sorted((k, min(n, 3), False) for k, n in base.items() if k in self.future[0]))
+        self.start = tuple(sorted((k, min(n, 3), k in replaced) for k, n in base.items() if k in self.future[0]))
 
         @lru_cache(None)
         def counts(n, state, changed):
@@ -79,17 +99,20 @@ class Space:
         new = bool(pick.row.replacement)
         for k in pick.origins:
             count, added = used.get(k, (0, False))
-            if count >= 2 and (added or new):
+            limit = 1 if isinstance(k, str) and k.startswith(("person/", "whole/")) else 2
+            if count >= limit and (added or new):
                 return None
             used[k] = min(count+1, 3), added or new
-        return (n+1, tuple(sorted((k, *v) for k, v in used.items() if k in self.future[n+1])),
+        following = self.after[n] if pick.whole else n+1
+        return (following, tuple(sorted((k, *v) for k, v in used.items() if k in self.future[following])),
                 changed or new)
 
     def resolve(self, wanted, *, visual=False):
         picks = self.fixed.copy()
         n, state, changed = 0, self.start, self.changed
         identify = picture if visual else recipe
-        for group in self.groups:
+        while n < len(self.groups):
+            group = self.groups[n]
             pick = next((p for p in group if identify([p]).get(p.at) == wanted.get(p.at)), None)
             if not pick or not (step := self.advance(n, state, changed, pick)):
                 return None
@@ -120,18 +143,20 @@ class Space:
                 return
             split = {}
             for pick in ordered[n]:
-                split.setdefault(bool(pick.row.replacement), []).append(pick)
+                split.setdefault((bool(pick.row.replacement), pick.whole), []).append(pick)
             for group in split.values():
                 later = {step for state in states for _, step in steps(n, *state, group)}
                 if later:
-                    yield from masks(n+1, later, groups+[group])
+                    following = self.after[n] if group[0].whole else n+1
+                    yield from masks(following, later, groups+[(n, group)])
 
         def walk(n, state, changed, left, picks, groups):
-            if n == len(self.groups):
+            if n == len(groups):
                 if changed and not left and not self.taken(picks):
                     yield picks
                 return
-            for p, step in steps(n, state, changed, left, groups[n]):
+            i, group = groups[n]
+            for p, step in steps(i, state, changed, left, group):
                 yield from walk(n+1, *step, picks+[p], groups)
 
         start = self.start, self.changed, us-self.offset

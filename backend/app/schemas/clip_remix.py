@@ -11,6 +11,7 @@ class RemixRequest(BaseModel):
 
 
 class Replacement(BaseModel):
+    whole: Literal["kol", "one_take"] | None = None
     asset_id: int
     source_id: int
     version: int
@@ -52,6 +53,15 @@ class RemixPlan(BaseModel):
     replaced: int
     status: Literal["ready", "partial", "unchanged"]
     token: str
+
+    @property
+    def duration_ms(self):
+        return sum(output_duration(r) for r in self.positions)
+
+
+def output_duration(row):
+    v = row.replacement
+    return v.duration_ms if v and v.whole else row.end_ms - row.start_ms
 
 
 class RemixJob(BaseModel):

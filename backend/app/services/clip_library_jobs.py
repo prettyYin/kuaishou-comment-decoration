@@ -64,10 +64,17 @@ def _inputs(db, source, revision):
     jobs = list(db.scalars(select(ClipJob).filter_by(
         source_id=source.id, revision_id=revision.id, status="ready").where(
         ClipJob.kind.in_(("mediakit", SHOT_JOB))).order_by(ClipJob.id)))
+    # Legacy confirmations used to hide clean files whenever the revision ID
+    # changed, even with identical physical cuts. Reconcile once per prior job.
+    prior = []
+    if current and ranges and source.destination == "legacy":
+        prior = list(db.scalars(select(ClipJob.id).where(
+            ClipJob.source_id == source.id, ClipJob.revision_id != revision.id,
+            ClipJob.status == "ready", ClipJob.kind == SHOT_JOB).order_by(ClipJob.id)))
     originals = ranges if current else []
     files = [(_stamp(clip_originals.asset_path(source, r)), r.kind) for r in originals]
     fingerprint = hashlib.sha256(repr((
-        "catalog-v1", source.version, revision.id, protection, labels, files,
+        "catalog-v1", source.version, revision.id, protection, labels, files, *prior,
         [(j.id, j.updated_at, _clean_stamps(j, source, revision)) for j in jobs],
         _stamp(media_path(source.work_key) / "index.json"),
         _stamp(clip_actions.examples_path(source.brand_id, source.spu_id)),
@@ -159,11 +166,19 @@ def _prepare(claim, progress):
             or any(b <= a for a, b in zip(times, times[1:]))):
         raise ValueError("帧索引与成片不符")
     errors, pieces, retained = [], [], {}
-    if source.destination == "material":
+    if source.destination == "material" or (source.destination == "legacy" and source.version == revision.version
+                                            and originals):
         units = clip_library.entries(source, revision, originals, labels, [], {}, [], timeline=True)
-        jobs = clip_material_ingest.prepare(claim, source, revision, info, times, bounds, units, progress, errors)
+        legacy = source.destination == "legacy"
+        if legacy:
+            units = [u for u in units if any(r.kind == "kol" and r.first_shot <= u.first <= r.last_shot
+                                            for r in originals)]
+        prepared = clip_material_ingest.prepare(claim, source, revision, info, times, bounds, units, progress,
+                                                errors, reuse_only=legacy)
         with database.SessionLocal() as db:
-            fingerprint, current, _, current_labels, _ = _inputs(db, source, revision)
+            fingerprint, current, _, current_labels, refreshed = _inputs(db, source, revision)
+            jobs = refreshed if legacy else prepared
+            db.expunge_all()
             if current != originals or current_labels != labels:
                 raise ValueError("镜头组已更新，等待重新入库")
     start = progress[0]

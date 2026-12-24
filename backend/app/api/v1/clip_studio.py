@@ -87,7 +87,7 @@ def _current(db, user, source, data):
             raise HTTPException(409, "上版成片不可用")
         prior.append(out.details)
         with _checked():
-            remix.validate(db, parent)
+            remix.validate(db, parent, for_iteration=True)
     with _checked():
         try:
             studio = Studio(remix.Inputs(db, source), locks.items if locks else [],
@@ -234,7 +234,7 @@ def plan_source(source_id: int, data: Request, user: Reader, db: DB, result: int
     cap = studio.space.capacity
     return dict(plan=plan, version=version, pins=_pins(studio.locks.values()), tree=tree, conflict=studio.conflict,
                 capacity=list(cap.items()), repeat=repeat, total=studio.total, scale=studio.scale, limits=studio.limits(),
-                estimate=outputs.estimate(source), available=outputs.available(db),
+                estimate=outputs.estimate(source, plan), available=outputs.available(db),
                 taken=studio.space.taken(selected), excess=studio.space.excess,
                 pinned=[p.row.start_frame for p in selected if p.pinned and not p.slot],
                 choices=[g[0].row.start_frame for g in studio.groups if len(g) > 1 and not g[0].slot],
@@ -264,7 +264,7 @@ def submit(source_id: int, data: Batch, user: Exporter, db: DB):
     capacity = sum(space.capacity[x] for x in levels)
     if data.count > capacity:
         raise HTTPException(409, f"当前重复度最多可生成 {capacity} 条，请减少数量或确认扩大范围")
-    room = outputs.available(db) // outputs.estimate(source)
+    room = outputs.available(db) // outputs.estimate(source, plan)
     if room < data.count:
         raise HTTPException(409, f"可用磁盘空间最多支持 {room} 条，请减少数量或清理空间")
     batch = uuid4().hex
@@ -328,7 +328,7 @@ def outputs_list(user: Reader, db: DB, mine: bool | None = None, batch: str | No
                           trial=out.trial, name=d["name"], filename=out.filename, author=d["author"],
                           user_id=out.user_id, brand_id=brand, spu_id=product, brand=d["brand"], product=d["product"],
                           time=out.submitted.isoformat(), repeat=d["repeat"]/d["total"],
-                          seconds=d["total"]/d["scale"], replaced=d["replaced"], status=status, progress=progress,
+                          seconds=d.get("seconds", d["total"]/d["scale"]), replaced=d["replaced"], status=status, progress=progress,
                           paused=status == "queued" and free < out.estimate, error=error,
                           parent_available=out.parent_id in visible_parents,
                           mine=out.user_id == user.id, manageable=admin or out.user_id == user.id))

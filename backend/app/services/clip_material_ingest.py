@@ -80,9 +80,11 @@ def _make(source, info, times, a, b, sound, speech, folder, processors):
     return output, "propainter"
 
 
-def prepare(claim, source, revision, info, times, bounds, units, progress, errors):
+def prepare(claim, source, revision, info, times, bounds, units, progress, errors, *, reuse_only=False):
     shots = [unit for unit in units if unit.kind in ("shot", "fragment")]
     previous = _previous(source)
+    if reuse_only and not any(job.revision_id != revision.id for job, _ in previous.values()):
+        return []
     parent = f"Clean/{source.id}/v{revision.version}"
     media_path(parent).mkdir(parents=True, exist_ok=True)
     jobs = []
@@ -97,6 +99,8 @@ def prepare(claim, source, revision, info, times, bounds, units, progress, error
             edition = "keep_audio" if speech or unit.data["name"] == clip_library.UNKNOWN else "silent"
             sound = edition == "keep_audio" and info["has_audio"]
             cached = previous.get((a, b, edition, speech))
+            if reuse_only and not cached:
+                continue
             if cached and cached[0].revision_id == revision.id:
                 jobs.append(cached[0])
                 continue
@@ -111,7 +115,7 @@ def prepare(claim, source, revision, info, times, bounds, units, progress, error
             try:
                 with TemporaryDirectory(dir=media_path(parent)) as staging:
                     if cached:
-                        method = cached[0].result["method"]
+                        method = cached[0].result.get("method", "reuse")
                         output = Path(staging) / "shot.mp4"
                         try:
                             os.link(cached[1], output)

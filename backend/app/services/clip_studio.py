@@ -96,7 +96,7 @@ def with_opening(main, items, entries=None):
 
 def donor_children(inputs, row):
     v = row.replacement
-    if not v:
+    if not v or v.whole:
         return []
     donor = inputs.donor(match.View(inputs.assets[v.asset_id], v.segment))
     points = [v.start_frame, *(x for x in donor.revision.cuts if v.start_frame < x < v.end_frame), v.end_frame]
@@ -123,7 +123,7 @@ class Studio:
         for r in self.ranges:
             children = [e for e in self.entries if r.start_frame <= e.start and e.end <= r.end_frame]
             group = remix.clip_library.Entry("kol", r.first_shot, r.last_shot, r.start_frame, r.end_frame,
-                                             {"name": "KOL/KOC 推荐段"}, True, [], children)
+                                             {"name": "KOL/KOC 推荐段", "category": ["KOL/KOC推荐"]}, True, [], children)
             self.nodes[code(group)] = group
         if not opening_unlocked:
             locks = with_opening(self.main, locks, self.entries)
@@ -150,7 +150,24 @@ class Studio:
                 for at, edit in (row["replacement"] or {}).get("edits", {}).items():
                     self.base[f"{row['start_frame']}/{at}"] = [edit["asset_id"], edit["segment"]]
         self.groups = []
+        covered = -1
         for entry in self.entries:
+            if entry.start < covered:
+                continue
+            lock = next((item for item in locks if item["frames"][0] == entry.start
+                         and len(item["rows"]) == 1 and (a := inputs.assets.get(item["rows"][0]["asset"]))
+                         and a.kind in ("kol", "one_take")), None)
+            if lock:
+                saved = lock["rows"][0]
+                root = self.nodes[lock["key"]]
+                view = match.View(inputs.assets[saved["asset"]])
+                if (view.asset.kind != root.kind or saved["clip"]["asset"] != remix._asset_identity(view.asset)
+                        or self.inputs.resolve(view) != saved["clip"]["files"]):
+                    raise ValueError(REVIEW)
+                row = remix.position(inputs, remix._target(self.main, root), view, "已固定整段音画")
+                self.groups.append([Pick(row, "", frozenset(), 0, True, whole=True)])
+                covered = root.end
+                continue
             self.add(entry)
         # Fixed pictures win. Reused origins are a fallback only when there is no fresh choice.
         occupied = Counter(k for group in self.groups for k in group[-1].origins)
@@ -170,6 +187,8 @@ class Studio:
             for p in valid:
                 unique.setdefault(p.visual, p)
             group[:] = [*unique.values(), kept]
+        from app.services import clip_whole
+        clip_whole.integrate(self)
         self.space = Space(self.groups, history)
         self.conflict = False
         if parent:
@@ -313,6 +332,8 @@ class Studio:
                          has_audio=s.stream_info["has_audio"], trial=self.trial, positions=rows,
                          token="", replaced=0, status="unchanged")
         remix.summarize(plan)
+        plan.has_audio = any((self.inputs.movies[r.replacement.source_id].source if r.replacement
+                              and r.replacement.whole else s).stream_info["has_audio"] for r in rows)
         frozen = self.inputs.freeze(plan)
         # Unrelated catalogue additions don't invalidate a frozen choice.
         frozen.pop("catalog")
@@ -355,6 +376,9 @@ class Studio:
             if g[0].pinned and not g[0].slot and g[0].row.replacement}
         def node(e):
             row = actual.get(e.start)
+            if row and row.replacement.whole and row.end_frame == e.end:
+                return dict(key=code(e), start_ms=row.start_ms, end_ms=row.end_ms, name=e.data["name"],
+                            first=e.first, last=e.last, children=[], speech=row.replacement.speech)
             children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind != "kol"
                         else [node(c) for c in e.children])
             return dict(key=code(e), start_ms=self.main.times[e.start], end_ms=self.main.times[e.end],

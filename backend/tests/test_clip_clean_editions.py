@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from app.models import ClipAsset, ClipJob, ClipNameAllocation
+from app.models import ClipAsset, ClipJob, ClipNameAllocation, ClipRevision
 from app.services import clip_actions, clip_engine as engine, clip_library as lib
 from app.services import clip_library_jobs as jobs, clip_library_media as media, clip_originals
 from app.services import clip_remix, clip_candidates
@@ -70,6 +70,25 @@ def test_kol_original_and_clean_members_coexist(scene, db_session, tmp_path, ffm
     assert run(db).status == "partial"
     assert assets()["demo", 3].original
     assert not assets()["shot", 3].original
+
+    # Confirming unchanged cuts must link the good file to the current
+    # revision, without trusting a missing file or starting another model.
+    source.version += 1
+    confirmed = ClipRevision(source_id=source.id, created_by=source.created_by, version=source.version,
+                             kind="confirmed", cuts=rev.cuts)
+    db.add(confirmed)
+    db.commit()
+    jobs.discover()
+    while jobs.process_one():
+        pass
+    db.expire_all()
+    rows = assets()
+    assert not rows["shot", 3].original and rows["shot", 4].original
+    assert rows["kol", 3].original and original_bytes == original.read_bytes()
+    edition, = db.scalars(select(ClipJob).filter_by(revision_id=confirmed.id, kind=media.SHOT_JOB))
+    assert edition.result["shot"] == 3 and edition.result["edition"] == "silent"
+    jobs.discover()
+    assert not jobs.process_one()
 
 
 def test_unclassified_speech_and_partial_groups_are_not_silent_candidates():

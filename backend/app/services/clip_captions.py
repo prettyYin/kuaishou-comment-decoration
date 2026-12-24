@@ -24,7 +24,7 @@ _verified = OrderedDict()
 
 def spoken(lines, positions):
     """Keep one cue across cuts. Only donor video streams get the ASS filter."""
-    spans = [(p.start_ms, p.end_ms) for p in positions if p.replacement]
+    spans = [(p.start_ms, p.end_ms) for p in positions if p.replacement and not getattr(p.replacement, "whole", None)]
     cues = []
     for line in sorted(lines, key=lambda l: l["start_ms"]):
         if line.get("origin") == "screen" or line.get("is_speech") is False:
@@ -204,6 +204,8 @@ def prepare(main, plan, clips, folder, w, h, progress):
         for n, clip in enumerate(clips):
             progress(15 + 15*n//len(clips))
             row = next(p for p in plan.positions if p.start_frame == clip["at"])
+            if row.replacement.whole:
+                continue
             if not any(a < row.end_ms and row.start_ms < b for a, b, *_ in cues):
                 continue
             for part in clip["files"]:

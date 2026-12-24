@@ -124,6 +124,8 @@ def _conflict(left, right):
 
 
 def _asset_identity(a):
+    if a.kind in ("kol", "one_take"):
+        return digest([a.source_id, a.revision_id, a.kind, a.person, a.start_frame, a.end_frame, a.slices])
     return digest([a.source_id, a.spu_id, a.revision_id, a.original, a.kind, a.name, a.display_name,
                    a.first_shot, a.last_shot, a.start_frame, a.end_frame, a.profile, a.slices,
                    a.family_key, a.origin_key, a.origin_candidates, a.subtype])
@@ -145,7 +147,7 @@ class Inputs:
                        (ClipSource.id == source.id) | (ClipSource.content_sha256 != source.content_sha256),
                        ClipRevision.source_id == ClipSource.id, ClipRevision.version == ClipSource.version,
                        ClipAsset.active.is_(True), ClipAsset.deleted_at.is_(None),
-                       ClipAsset.kind.in_(("shot", "demo", "part"))))
+                       ClipAsset.kind.in_(("shot", "demo", "part", "kol", "one_take"))))
         if asset_ids is not None:
             stmt = stmt.where(ClipAsset.id.in_(asset_ids))
         rows = db.execute(stmt.order_by(ClipAsset.id)).all()
@@ -180,8 +182,11 @@ class Inputs:
             if media.stamp(path) != file.stamp:
                 raise ValueError(UNAVAILABLE)
             if a.original:
+                whole = a.kind in ("kol", "one_take")
                 if file.job_id or not any(
-                        r.kind == "kol" and (r.start_frame, r.end_frame) == (file.start_frame, file.end_frame)
+                        r.kind == (a.kind if whole else "kol")
+                        and (not whole or (x, y) == (a.start_frame, a.end_frame) == (r.start_frame, r.end_frame))
+                        and (r.start_frame, r.end_frame) == (file.start_frame, file.end_frame)
                         and clip_originals.asset_path(donor.source, r) == path for r in donor.ranges):
                     raise ValueError(UNAVAILABLE)
             else:
@@ -222,8 +227,13 @@ class Inputs:
             if not item:
                 continue
             asset = self.assets.get(item.asset_id)
-            if not asset or (asset.original and not plan.trial):
+            if not asset or (asset.original and not (plan.trial or item.whole)):
                 raise ValueError(STALE)
+            if item.whole or asset.kind in ("kol", "one_take"):
+                if (not asset.original or asset.kind != item.whole or item.edits or item.segment is not None
+                        or item.speed != 1 or not any(r.kind == item.whole and
+                        (r.start_frame, r.end_frame) == (row.start_frame, row.end_frame) for r in self.main.ranges)):
+                    raise ValueError(STALE)
             view = match.View(asset, item.segment)
             if (asset.source_id, view.start, view.end) != (item.source_id, item.start_frame, item.end_frame):
                 raise ValueError(STALE)
@@ -310,12 +320,14 @@ def position(inputs, a, v, reason):
     if v:
         donor, b = inputs.donor(v), v.asset
         duration = donor.times[v.end] - donor.times[v.start]
+        whole = b.kind if b.kind in ("kol", "one_take") else None
         row.replacement = Replacement(
+            whole=whole,
             asset_id=b.id, source_id=b.source_id, version=donor.revision.version,
             original_name=donor.source.original_name, name=v.span["name"] if v.span else b.display_name,
             original=b.original, segment=v.segment, first_shot=b.first_shot, last_shot=b.last_shot,
             start_frame=v.start, end_frame=v.end, duration_ms=duration,
-            speed=round(duration / (row.end_ms-row.start_ms), 8), speech=donor.speech(v.start, v.end))
+            speed=1 if whole else round(duration / (row.end_ms-row.start_ms), 8), speech=donor.speech(v.start, v.end))
     return row
 
 
@@ -346,7 +358,7 @@ def summarize(plan):
     plan.status = ("ready" if plan.replaced == len(plan.positions) else "partial") if plan.replaced else "unchanged"
 
 
-def validate(db, job):
+def validate(db, job, *, for_iteration=False):
     plan = RemixPlan.model_validate(job.result["plan"])
     source = db.scalar(select(ClipSource).join(Brand, Brand.id == ClipSource.brand_id)
                        .join(BrandSpu, BrandSpu.id == ClipSource.spu_id)
@@ -360,6 +372,19 @@ def validate(db, job):
     frozen = inputs.freeze(plan)
     if job.result.get("studio"):
         frozen.pop("catalog")
+        if for_iteration and plan.trial and job.status == "ready":
+            # Old trials may have used a KOL child before its silent edition
+            # was linked. Only reuse the selection hint for the same frames.
+            # A pin, export worker or retry must still match the sealed files.
+            prior = {clip["at"]: clip for clip in job.result["inputs"]["clips"]}
+            rows = {row.start_frame: row.replacement for row in plan.positions}
+            for i, clip in enumerate(frozen["clips"]):
+                item = rows[clip["at"]]
+                asset = inputs.assets[item.asset_id]
+                if (item.original and not asset.original and asset.kind == "shot"
+                        and not item.edits and not item.whole and item.segment is None
+                        and clip["at"] in prior):
+                    frozen["clips"][i] = prior[clip["at"]]
     if inputs.main.revision.id != job.revision_id or frozen != job.result["inputs"]:
         raise ValueError(STALE)
     return inputs, plan

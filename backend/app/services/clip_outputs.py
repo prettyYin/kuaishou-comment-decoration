@@ -13,12 +13,15 @@ from app.models import ClipAsset, ClipAssetMember, ClipJob
 from app.models.clip_studio import ClipOutput, ClipOutputSerial, ClipPlacement
 from app.services import clip_library, clip_remix
 from app.services.clip_combinations import picture
+from app.schemas.clip_remix import output_duration
 
 BEIJING = timezone(timedelta(hours=8))
 
 
-def estimate(source):
-    return max(source.size_bytes*3, int(source.stream_info["duration_ms"]*1800), 8*1024**2)
+def estimate(source, plan=None):
+    ms = source.stream_info["duration_ms"]
+    factor = max(1., plan.duration_ms / ms) if plan and ms else 1.
+    return int(max(source.size_bytes*3, ms*1800, 8*1024**2) * factor)
 
 
 def available(db):
@@ -41,10 +44,10 @@ def add(db, user, studio, picks, batch, parent, submitted, brand, product):
     photos = picture(picks)
     details = dict(brand=brand, product=product, author=user.display_name or user.username,
                    name=source.original_name, pictures=photos, repeat=sum(p.repeat for p in picks),
-                   total=studio.total, scale=studio.scale, replaced=plan.replaced,
+                   total=studio.total, scale=studio.scale, replaced=plan.replaced, seconds=plan.duration_ms/1000,
                    fixed=[p.row.start_frame for p in picks if p.pinned])
     db.add(ClipOutput(job_id=job.id, source_id=source.id, user_id=user.id, trial=studio.trial,
-                      parent_id=parent, batch=batch, submitted=submitted, estimate=estimate(source),
+                      parent_id=parent, batch=batch, submitted=submitted, estimate=estimate(source, plan),
                       reservation=reserve(user.id, source.id, photos), details=details))
     return job.id
 
@@ -94,16 +97,19 @@ def publish(db, job):
                 credit(child, at, first, last, start_ms+(movie.times[first]-movie.times[x])*factor,
                        factor, a.id)
 
-    kept = []
+    kept, shifts, cursor = [], {}, 0.
     for row in plan.positions:
+        start_ms = cursor
+        cursor += output_duration(row)
         v = row.replacement
         if v and v.edits:
             from app.services.clip_subshots import intervals
             donor = inputs.movies[v.source_id]
             for x, y in intervals(donor, v):
                 edit = v.edits.get(x)
-                start = row.start_ms+(donor.times[x]-donor.times[v.start_frame])/v.speed
-                at = bisect_left(inputs.main.times, start-.001)
+                delta = (donor.times[x]-donor.times[v.start_frame])/v.speed
+                start = start_ms+delta
+                at = bisect_left(inputs.main.times, row.start_ms+delta-.001)
                 if edit:
                     credit(assets[edit.asset_id], at, edit.start_frame, edit.end_frame, start, 1/edit.speed)
                 else:
@@ -112,16 +118,18 @@ def publish(db, job):
                     if child:
                         credit(child, at, x, y, start, 1/v.speed)
         elif v:
-            credit(assets[v.asset_id], row.start_frame, v.start_frame, v.end_frame, row.start_ms,
-                   (row.end_ms-row.start_ms)/v.duration_ms)
+            credit(assets[v.asset_id], row.start_frame, v.start_frame, v.end_frame, start_ms,
+                   output_duration(row)/v.duration_ms)
         elif kept and kept[-1][1] == row.start_frame:
             kept[-1][1] = row.end_frame
         else:
             kept.append([row.start_frame, row.end_frame])
+            shifts[row.start_frame] = start_ms-row.start_ms
     # Only the actual original media receives credit, never its unused cleaned counterpart.
     originals = {a.id for a in assets.values() if a.original and a.source_id == job.source_id
                  and any(x <= a.start_frame and y >= a.end_frame for x, y in kept)}
     nested = {child for parent in originals for child in members[parent]}
     for key in originals-nested:
         a = assets[key]
-        credit(a, a.start_frame, a.start_frame, a.end_frame, inputs.main.times[a.start_frame], 1)
+        shift = next(shifts[x] for x, y in kept if x <= a.start_frame and a.end_frame <= y)
+        credit(a, a.start_frame, a.start_frame, a.end_frame, inputs.main.times[a.start_frame]+shift, 1)

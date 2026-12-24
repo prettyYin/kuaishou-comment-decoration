@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ArrowLeft, Download, LoaderCircle, Minus, Plus, RefreshCw } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { clock, RemixPlayer } from "@/components/clip-lab/RemixPlayer";
+import { remixClock } from "@/lib/remixClock";
 import { ShotManager } from "@/components/clip-lab/ShotManager";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
@@ -173,7 +174,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       <Link className={secondary} to="/clip-lab/sources"><ArrowLeft size={15} />成片库</Link>
       <div className="min-w-0 flex-1 basis-48">
         <h1 className="text-xl font-bold">{id ? "成片对照 #"+id : parent ? "迭代成片 #"+parent : "智能裂变"}</h1>
-        <p className="theme-text-muted text-xs truncate mt-1">{plan && clock(plan.positions.at(-1)!.end_ms) + " · "}{record?.filename || plan?.original_name}</p>
+        <p className="theme-text-muted text-xs truncate mt-1">{plan && (ready ? "成片 " : "预计成片 ") + clock(remixClock(plan).duration) + " · "}{record?.filename || plan?.original_name}</p>
       </div>
       <Link className={secondary} to="/clip-lab/outputs">裂变成片库</Link>
       {recent.length > 0 && <select className="theme-select text-sm rounded-xl px-2 h-9" value={id || 0}
@@ -230,7 +231,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs theme-text-muted items-center">
         {pins?.development && !id && <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={trial} disabled={busy} onChange={() => refresh({}, !trial)} />开发对照</label>}
+          <input type="checkbox" checked={trial} disabled={busy} onChange={() => refresh({}, !trial)} />开发对照 · 允许未清洗的局部素材</label>}
         {trial && <span className="text-amber-600">可能带原字幕，与原声文字不一致{(!id || record) && " · 计入引用及避重"}</span>}
         {!id && <>
           {data.excess && <span>原有同源画面超限，禁止继续添加</span>}
@@ -238,6 +239,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           <details className="ml-auto relative"><summary className="cursor-pointer theme-text-accent">查看重复度限制</summary>
             <div className="py-2 space-y-1">{Object.entries(data.limits).map(([reason, ticks]) => <p key={reason}>{reason} · {seconds(ticks/data.scale)}</p>)}
               <p>以当前可生成的最低重复度统计</p>
+              <p>整段推荐和一镜到底按素材原时长播放，保留原声与字幕。重复度以最初原片时长为分母。</p>
               <p>每条预计 {(data.estimate/1048576).toFixed(0)} MB</p>
             </div></details>
         </>}
