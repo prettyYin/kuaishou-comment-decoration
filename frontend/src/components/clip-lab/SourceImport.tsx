@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ChevronDown, FileVideo2, FolderUp, UploadCloud, X } from "lucide-react";
+import { ChevronDown, FileVideo2, FolderOpen, FolderUp, UploadCloud, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { useToast } from "@/components/Toast";
 import { useClipUploads } from "@/components/ClipUploadQueue";
@@ -100,12 +100,34 @@ export function SourceImport({ tree, selectedBrand, selectedSpu, memoryKey, init
     onSubmit(brand.id, spu.id);
   }
   return <Modal open onClose={onClose} title={material ? "导入原料视频" : "导入对标视频"}>
-    <label className="block text-sm font-medium">品牌与商品
+    {material ? <fieldset className="min-w-0">
+      <legend className="text-sm font-medium">选择商品</legend>
+      <div className="mt-2 max-h-60 overflow-y-auto rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
+        {tree.map(brand => <div key={brand.id} role="group" aria-label={brand.name} className="px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-sm">
+            <FolderOpen size={16} className="shrink-0 theme-text-muted" />
+            <span className="font-medium break-all">{brand.name}</span>
+            {!brand.spus.length && <span className="text-xs theme-text-muted ml-auto shrink-0">暂无商品</span>}
+          </div>
+          {!!brand.spus.length && <div className="mt-2 ml-2 border-l border-[var(--border-strong)] pl-3 flex flex-wrap gap-2">
+            {brand.spus.map(spu => <label key={spu.id} className={"flex items-center gap-2 px-3 py-1.5 rounded-lg cursor-pointer text-sm border " +
+              "focus-within:ring-2 focus-within:ring-[var(--accent-1)] " + (productId === spu.id
+                ? "border-[var(--accent-1)] bg-[var(--accent-1)]/10 theme-text-accent"
+                : "border-[var(--border-subtle)] hover:bg-[var(--surface-hover)]")}>
+              <input type="radio" name="material-product" className="shrink-0 accent-[var(--accent-1)]"
+                value={spu.id} checked={productId === spu.id} onChange={() => setProductId(spu.id)} />
+              <span className="break-all">{spu.name}</span>
+            </label>)}
+          </div>}
+        </div>)}
+        {!products.length && <p className="text-sm theme-text-muted p-3">暂无可用商品，请在品牌管理中添加商品。</p>}
+      </div>
+    </fieldset> : <label className="block text-sm font-medium">品牌与商品
       <select className="theme-select w-full mt-2 px-3 py-2.5 rounded-xl" value={productId} onChange={e => setProductId(Number(e.target.value))}>
         <option value={0}>{products.length ? "请选择商品" : "暂无可用商品，请在品牌管理中添加商品"}</option>
         {products.map(({ brand, spu }) => <option key={spu.id} value={spu.id}>{brand.name}　/　{spu.name}</option>)}
       </select>
-    </label>
+    </label>}
     <input ref={picker} type="file" multiple hidden accept="video/*,.mkv,.mov,.m4v,.webm" onChange={e => {
       append(e.target.files);
       e.target.value = "";
