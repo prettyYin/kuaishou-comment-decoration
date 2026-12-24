@@ -161,6 +161,8 @@ Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI
 ### 本机运行与校对
 
 - 本机入口默认启用 `CLIP_SCRIPTS`，原站默认关闭。成片分析后自动排队，处理进程启动时为缺少文稿任务的旧片补建任务。导入和导出优先。识别失败可在镜头列表重试。独立的 `script` 任务在 `clip_jobs.result` 中分别保留原稿与编辑值，成片工作目录的 `script-v1` 存放分轨、转写和画面文字缓存。
+- Whisper 输出的 SRT 偶尔在句尾截断一个中文字符。[转写处理](../../backend/app/services/clip_voice.py)遇到损坏的 UTF-8 或异常重复字时，只对异常时间段重试一次。口播任务从预览原声提取该段，重试结果换算回原片时间并限制在原区间内。其余句子保持原时间。验证时用隔离副本且不复制 `script-v1`，避免读到已有识别缓存或覆盖人工编辑。
+- 《11.9.9》实测第一段 0～30 秒末尾的“态”缺少最后一个字节。该段重新识别出 12 条，后续 99 条正常。与画面文字匹配并分类后，正式文稿中的 127 条与无缓存重跑结果逐条一致，其中 125 条是有效口播，另有 2 条非口播。
 - 复用[推荐段的本地模型配置](recommendation-groups.md)中的 Silero 和 Whisper。下载 [Spleeter 双轨模型](https://k2-fsa.github.io/sherpa/onnx/source-separation/models.html)，将 `vocals.fp16.onnx` 和 `accompaniment.fp16.onnx` 放到 `CLIP_VOICE_MODELS` 下的 `sherpa-onnx-spleeter-2stems-fp16` 文件夹。缺少分轨模型时用原声音轨转写。模型和媒体不随 Git 分发。
 - `CLIP_OCR_PYTHON` 默认指向 `E:/Environment/ocr-venv/Scripts/python.exe`，本机使用独立环境中的 `rapidocr-onnxruntime==1.4.4`。每 500 毫秒采样一次，竖屏底部 8% 留给备案信息。按时间及读音核对口播和画面文字。画面识别工具缺失时有音轨的成片仍可转写。短暂花字、背景歌声及同音字可能导致漏识别或误识别。
 - 开发者可在媒体根目录的 `ScriptExamples/<品牌 ID>/<商品 ID>/terms.json` 中按「误识别文字 → 正确文字」保存 JSON 对象，在成片工作目录的 `confirmed-lines.json` 中按「起始帧-结束帧 → 确认台词」指定单片原稿，结束帧不包含在内。识别任务生成文稿时才读取这些文件，已有文稿不会自动改写。
@@ -175,6 +177,7 @@ Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Picsart-AI-Research/MI
 | 12.4.7 | 90 | 0 |
 | 12.16.1 | 107 | 15 |
 | 12.18.7 | 93 | 13 |
+| 11.9.9 | 125 | 0 |
 
 ### 整段原片入库与替换
 
