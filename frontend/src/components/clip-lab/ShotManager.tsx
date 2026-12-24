@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, LockKeyhole, LockKeyholeOpen, Pause, Play } from "lucide-react";
 import { clock } from "./RemixPlayer";
+import { sectionNames, typeTint } from "./RecommendationList";
 import { seconds, type ShotNode, type Snapshot } from "@/lib/clipStudio";
 import type { Plan, Position } from "@/lib/clipRemix";
 
@@ -59,6 +60,9 @@ export function ShotManager({ data, plan, busy, result, focus, pin, jump, playin
         <button className="min-w-0 flex-1 text-left" onClick={() => locate(false)}>
           <span className="flex items-center gap-2 text-xs theme-text-muted flex-wrap">
             <span>{label}</span><span className="tabular-nums">{clock(n.start_ms)} · {seconds((result && own && change?.whole ? change.duration_ms : n.end_ms-n.start_ms)/1000)}</span>
+            {n.section && <span className="clip-badge clip-group-tag whitespace-nowrap" style={typeTint[n.section]}>
+              {sectionNames[n.section]}
+            </span>}
           </span>
             {n.speech && !(expand && children.length) && <span className="block text-sm leading-relaxed mt-1 whitespace-pre-wrap break-words"
               aria-label="原片口播稿">{n.speech}</span>}

@@ -74,6 +74,10 @@ def test_studio_switches_only_matching_sections_at_natural_speed(
         pass
     response = client.post(f"{API}/studio/{source.id}/plan", headers=super_admin_headers, json={})
     assert response.is_success, response.text
+    tree = response.json()["tree"]
+    assert tree[-1]["section"] == kind
+    assert tree[-1]["children"] and all("section" not in child for child in tree[-1]["children"])
+    assert all("section" not in item for item in tree[:-1])
     last = response.json()["plan"]["positions"][-1]
     assert (last["start_frame"], last["end_frame"]) == (48, 180)
     if kind == donor_kind:

@@ -383,15 +383,16 @@ class Studio:
             g[0].row.start_frame: g[0].row for g in self.groups
             if g[0].pinned and not g[0].slot and g[0].row.replacement}
         def node(e):
+            info = dict(key=code(e), name=e.data["name"], first=e.first, last=e.last)
+            if e.kind in remix.clip_library.WHOLE_NAMES:
+                info["section"] = e.kind
             row = actual.get(e.start)
             if row and row.replacement.whole and row.end_frame == e.end:
-                return dict(key=code(e), start_ms=row.start_ms, end_ms=row.end_ms, name=e.data["name"],
-                            first=e.first, last=e.last, children=[], speech=row.replacement.speech)
+                return dict(info, start_ms=row.start_ms, end_ms=row.end_ms, children=[], speech=row.replacement.speech)
             children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind not in remix.clip_library.WHOLE_NAMES
                         else [node(c) for c in e.children])
             original = saved.get((e.start, e.end))
-            return dict(key=code(e), start_ms=self.main.times[e.start], end_ms=self.main.times[e.end],
-                        name=e.data["name"], first=e.first, last=e.last, children=children,
+            return dict(info, start_ms=self.main.times[e.start], end_ms=self.main.times[e.end], children=children,
                         speech=original.speech if original else self.main.speech(e.start, e.end, display=True))
         roots = {r.start_frame: self.nodes[f"{r.start_frame}-{r.end_frame}"] for r in self.ranges}
         return [node(roots.get(e.start, e)) for e in self.entries

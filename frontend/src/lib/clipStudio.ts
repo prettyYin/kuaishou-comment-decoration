@@ -1,7 +1,9 @@
 import { api, apiRequest } from "@/lib/api";
+import type { OriginalRange } from "./clipLab";
 import type { Plan } from "./clipRemix";
 
 export interface ShotNode {
+  section?: OriginalRange["kind"];
   slot?: string;
   key: string;
   first: number;

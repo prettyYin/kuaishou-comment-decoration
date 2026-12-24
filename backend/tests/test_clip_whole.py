@@ -67,6 +67,7 @@ def test_natural_silent_take_and_clean_local_in_one_movie(
         return r.json()
 
     result = post("/plan")
+    assert [n.get("section") for n in result["tree"]] == [None, "one_take", None]
     first, middle, last = result["plan"]["positions"]
     assert not first["replacement"]
     assert middle["replacement"]["whole"] == "one_take" and middle["replacement"]["speed"] == 1
@@ -85,6 +86,7 @@ def test_natural_silent_take_and_clean_local_in_one_movie(
     assert np.std(samples[95000:145000]) > 100
     post("/locks", key="60-120", version=result["version"], job=key)
     pinned = post("/plan", parent=key)
+    assert pinned["tree"][1]["section"] == "one_take"
     assert pinned["plan"]["positions"][1]["replacement"] == middle["replacement"]
 
 
@@ -113,6 +115,8 @@ def test_kol_original_replaces_all_children_but_respects_child_lock(
         return r.json()
 
     data = plan()
+    assert data["tree"][-1]["section"] == "kol"
+    assert all("section" not in child for child in data["tree"][-1]["children"])
     last = data["plan"]["positions"][-1]
     assert last["start_frame"] == 48 and last["end_frame"] == 180
     assert last["replacement"]["whole"] == "kol" and last["replacement"]["original"]
@@ -121,6 +125,7 @@ def test_kol_original_replaces_all_children_but_respects_child_lock(
                       json={"key": "120-180", "version": data["version"]})
     assert pin.is_success, pin.text
     locked = plan()
+    assert locked["tree"][-1]["section"] == "kol"
     assert locked["plan"]["positions"][-1]["start_frame"] == 120
     assert not locked["plan"]["positions"][-1]["replacement"]
     assert not any((p["replacement"] or {}).get("whole") for p in locked["plan"]["positions"])
