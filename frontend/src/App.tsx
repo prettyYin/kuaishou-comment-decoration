@@ -16,6 +16,7 @@ import { ClipSourcesPage } from "@/pages/ClipSourcesPage";
 import { ClipLibraryPage } from "@/pages/ClipLibraryPage";
 import { ClipRemixPage } from "@/pages/ClipRemixPage";
 import { ClipOutputsPage } from "@/pages/ClipOutputsPage";
+import { PrecheckPage } from "@/pages/PrecheckPage";
 import { ClipReviewPage } from "@/pages/ClipReviewPage";
 import { CreatorVisibilityPage } from "@/pages/CreatorVisibilityPage";
 import { DashboardPage } from "@/pages/DashboardPage";
@@ -36,7 +37,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    return <Navigate to="/login" replace state={{ clipLab: location.pathname }} />;
+    const destination = location.pathname === "/clip-lab/precheck" ? location.pathname + location.search : location.pathname;
+    return <Navigate to="/login" replace state={{ clipLab: destination }} />;
   }
   return <>{children}</>;
 }
@@ -65,6 +67,9 @@ export function App() {
                 }
               >
                 <Route index element={<DashboardPage />} />
+                <Route path="clip-lab/precheck" element={
+                  <RequirePermission perm={PERMS.CLIP_LAB_READ}><PrecheckPage /></RequirePermission>
+                } />
                 <Route path="clip-lab" element={<Navigate to="/clip-lab/sources" replace />} />
                 <Route path="clip-lab/sources" element={
                   <RequirePermission perm={PERMS.CLIP_LAB_READ}><ClipSourcesPage /></RequirePermission>

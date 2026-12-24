@@ -12,6 +12,7 @@ import {
   Menu,
   MessageSquareText,
   Radio,
+  ScanText,
   Scissors,
   Settings,
   ShieldCheck,
@@ -68,6 +69,13 @@ const NAV_ITEMS: NavItem[] = [
     to: "/clip-lab/sources",
     label: "剪辑工作台",
     icon: <Scissors className="w-4 h-4" />,
+    perm: PERMS.CLIP_LAB_READ,
+    section: "main",
+  },
+  {
+    to: "/clip-lab/precheck",
+    label: "预审修复",
+    icon: <ScanText className="w-4 h-4" />,
     perm: PERMS.CLIP_LAB_READ,
     section: "main",
   },
@@ -177,10 +185,10 @@ export function Layout() {
             业务中枢
           </div>
           {visibleMain.map((item) => {
-            const active =
-              item.to === "/" ? location.pathname === "/" : location.pathname.startsWith(
-                item.to === "/clip-lab/sources" ? "/clip-lab/" : item.to
-              );
+            const active = item.to === "/" ? location.pathname === "/"
+              : item.to === "/clip-lab/sources"
+                ? location.pathname.startsWith("/clip-lab/") && !location.pathname.startsWith("/clip-lab/precheck")
+                : location.pathname.startsWith(item.to);
             return (
               <NavLink
                 key={item.to}
