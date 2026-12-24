@@ -205,7 +205,7 @@ class ClipPortraitChoices(BaseModel):
 
 
 class ClipOriginal(ClipShotRange):
-    kind: Literal["one_take", "kol"]
+    kind: Literal["one_take", "kol", "interview", "promo"]
 
 
 class ClipOriginalItem(ClipOriginal):
@@ -315,5 +315,6 @@ class ClipGroupsOut(BaseModel):
     stale: bool = False
     editable: bool = False
     groups: list[ClipGroupOut] = Field(default_factory=list)
+    sections: list[ClipOriginal] = Field(default_factory=list)
     one_takes: list[ClipShotRange] = Field(default_factory=list)
     actions: list[ClipActionSequence | ClipShotRange] = Field(default_factory=list)

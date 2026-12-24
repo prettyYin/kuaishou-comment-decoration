@@ -8,7 +8,7 @@ class LibraryItem(BaseModel):
     created_by: int
     source_id: int
     original_name: str
-    kind: Literal["one_take", "kol", "demo", "part", "shot", "fragment"]
+    kind: Literal["one_take", "kol", "interview", "promo", "demo", "part", "shot", "fragment"]
     original: bool
     display_name: str
     category: str

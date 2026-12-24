@@ -4,6 +4,7 @@ import { useToast } from "@/components/Toast";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi, type CleanJob, type CloudJob, type ClipDetail } from "@/lib/clipLab";
+import { sectionNames } from "./RecommendationList";
 import { frameTime, timecode } from "./reviewClock";
 import { SourceFrame, SourceFrames } from "./SourceFrame";
 import { TrialPlayer, cloudSummary, estimatedCost } from "./TrialPlayer";
@@ -240,10 +241,10 @@ export function CleanMonitor({ source, preview, cut, unsaved, children }: Props)
           </div>
           {unsaved ? <p>请先保存切点，再提交去字幕任务。</p>
             : retained || uploadSeconds < 0.0001 ? <p className="text-sm theme-text-muted">
-              {retained ? (retained.kind === "kol" ? "KOL/KOC推荐" : "一镜到底") : "全部镜头"}保留原字幕和原声，无需上传去字幕。
+              {retained ? sectionNames[retained.kind] : "全部镜头"}保留原字幕和原声，无需上传去字幕。
             </p> : <>
           <p className="text-xs theme-text-muted leading-5">
-            {timecode(startMs)} – {timecode(endMs)}　{keptMs > 0 && "跳过一镜到底和 KOL/KOC 推荐，"}
+            {timecode(startMs)} – {timecode(endMs)}　{keptMs > 0 && "跳过已保留原声原字的整段素材，"}
             仅上传 {uploadSeconds.toFixed(2)} 秒静音画面，原声留在本机，完成后合回。检测画面高度 50% 至 92% 的字幕，保留底部 8%。
           </p>
           {!job.configured

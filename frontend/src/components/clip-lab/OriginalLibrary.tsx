@@ -4,10 +4,10 @@ import { Modal } from "@/components/Modal";
 import { useAuth } from "@/lib/auth";
 import { PERMS } from "@/lib/permissions";
 import { clipApi, type ClipDetail, type OriginalItem } from "@/lib/clipLab";
-import { groupName, shotRange, typeTint } from "./RecommendationList";
+import { sectionNames, shotRange, typeTint } from "./RecommendationList";
 import type { Preview } from "./usePreview";
 
-const title = (s: OriginalItem) => s.kind === "kol" ? groupName : "一镜到底";
+const title = (s: OriginalItem) => sectionNames[s.kind];
 const number = (s: OriginalItem) => s.first_shot === s.last_shot ? String(s.first_shot) : shotRange(s);
 const seconds = (ms: number) => (ms / 1000).toFixed(2) + " 秒";
 const key = (s: OriginalItem) => [s.source_id, s.version, s.start_frame, s.end_frame].join("-");

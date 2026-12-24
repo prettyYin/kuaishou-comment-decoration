@@ -56,7 +56,7 @@ def _item(asset, source):
         category=asset.category, subtype=asset.subtype, person=asset.person,
         duration_ms=asset.duration_ms, first_shot=asset.first_shot, last_shot=asset.last_shot,
         start_frame=asset.start_frame, end_frame=asset.end_frame,
-        has_children=asset.kind in ("demo", "part", "kol"), portrait=bool(asset.family_key),
+        has_children=asset.kind in ("demo", "part", "kol", "interview", "promo"), portrait=bool(asset.family_key),
         groups=(asset.profile or {}).get("groups", []), has_profile=bool(asset.profile),
         continuous=bool((asset.profile or {}).get("scene")),
     )
@@ -118,7 +118,7 @@ def browse(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None
         # A retained parent is not a substitute for its separately cleaned members.
         parent.original == Asset.original)
     if words or category or subtype:
-        hidden = hidden.where(parent.kind != "kol")
+        hidden = hidden.where(parent.kind.notin_(("kol", "interview", "promo")))
         if category:
             hidden = hidden.where(_in_group(parent, category))
         if subtype:
@@ -127,7 +127,7 @@ def browse(user: Reader, db: DB, brand_id: int | None = None, spu_id: int | None
             hidden = hidden.where(_matches(parent, words))
     else:
         # A partial combination can overlap another child of a retained recommendation.
-        stmt = stmt.where(or_(Asset.original.is_(False), Asset.kind.in_(("kol", "one_take"))))
+        stmt = stmt.where(or_(Asset.original.is_(False), Asset.kind.in_(("kol", "one_take", "interview", "promo"))))
     stmt = stmt.where(~hidden.exists())
     if words:
         stmt = stmt.where(_matches(Asset, words))

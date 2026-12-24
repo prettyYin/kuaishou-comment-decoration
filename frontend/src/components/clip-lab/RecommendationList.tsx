@@ -12,7 +12,10 @@ import type { Preview } from "./usePreview";
 
 const names = { person: "人物推荐", celebrity: "明星推荐", creator: "达人推荐", exclude: "已排除" };
 export const groupName = "KOL/KOC推荐";
+export const sectionNames = { kol: groupName, one_take: "一镜到底", interview: "街头采访", promo: "福利促销" };
 export const typeTint = {
+  interview: { "--group-tint": "hsl(207 92% 65%)" } as CSSProperties,
+  promo: { "--group-tint": "hsl(34 98% 59%)" } as CSSProperties,
   kol: { "--group-tint": "hsl(169 79% 47%)" } as CSSProperties,
   one_take: { "--group-tint": "hsl(255 94% 71%)" } as CSSProperties,
 };
@@ -20,7 +23,7 @@ export const shotRange = (g: ShotRange) => g.first_shot + "~" + g.last_shot;
 const score = (s: number | null) => s == null ? "—" : s.toFixed(3);
 
 type DisplayGroup = Recommendation & Fold;
-export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "kol" ? " · " + groupName : "");
+export const foldTitle = (g: Fold) => shotRange(g) + (g.kind === "action" ? "" : " · " + sectionNames[g.kind]);
 
 export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: boolean, segments: Segment[]) {
   const { can } = useAuth();
@@ -75,7 +78,15 @@ export function useRecommendations({ id, version, cuts }: ClipDetail, blocked: b
       const key = "kol-" + g.start_frame + "-" + g.end_frame;
       return [{ ...g, first_shot: first + 1, last_shot: last, tint, key, kind: "kol", expanded: expanded.includes(key) }];
     });
-    const visibleGroups = groups.filter((g) => g.category !== "exclude");
+    const sections: Fold[] = (data?.version === version ? data.sections ?? [] : []).flatMap((s) => {
+      const first = indices.get(s.start_frame);
+      const last = indices.get(s.end_frame);
+      if (first === undefined || last === undefined || last - first !== s.last_shot - s.first_shot + 1 ||
+        cuts.slice(s.first_shot - 1, s.last_shot - 1).some((cut, i) => segments[first + 1 + i].start !== cut)) return [];
+      const key = s.kind + "-" + s.start_frame + "-" + s.end_frame;
+      return [{ ...s, first_shot: first + 1, last_shot: last, key, tint: typeTint[s.kind], expanded: expanded.includes(key) }];
+    });
+    const visibleGroups: Fold[] = [...groups.filter((g) => g.category !== "exclude"), ...sections];
     const actions: Fold[] = (data?.version === version ? data.actions ?? [] : []).flatMap((g) => {
       const first = indices.get(g.start_frame);
       const last = indices.get(g.end_frame);

@@ -237,7 +237,7 @@ function Workspace({ source, id, parent }: { source: number; id?: number; parent
           <details className="ml-auto relative"><summary className="cursor-pointer theme-text-accent">查看重复度限制</summary>
             <div className="py-2 space-y-1">{Object.entries(data.limits).map(([reason, ticks]) => <p key={reason}>{reason} · {seconds(ticks/data.scale)}</p>)}
               <p>以当前可生成的最低重复度统计</p>
-              <p>整段推荐和一镜到底按素材原时长播放，保留原声与字幕。重复度以最初原片时长为分母。</p>
+              <p>整段推荐、一镜到底、街头采访和福利促销按素材原时长播放，保留原声与字幕。重复度以最初原片时长为分母。</p>
               <p>每条预计 {(data.estimate/1048576).toFixed(0)} MB</p>
             </div></details>
         </>}

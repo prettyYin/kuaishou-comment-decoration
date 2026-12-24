@@ -94,7 +94,7 @@ def timeline(main):
         # Do not occupy a whole review shot with a partial combo (e.g. lip makeup).
         if e.children and e.end != e.children[-1].end:
             continue
-        if e.first not in starts or starts[e.first].last < e.last:
+        if e.kind in clip_library.WHOLE_NAMES or e.first not in starts or starts[e.first].last < e.last:
             starts[e.first] = e
     starts.update(direct)
     rows, n, frame = [], 1, 0
@@ -124,7 +124,7 @@ def _conflict(left, right):
 
 
 def _asset_identity(a):
-    if a.kind in ("kol", "one_take"):
+    if a.kind in clip_library.WHOLE_NAMES:
         return digest([a.source_id, a.revision_id, a.kind, a.person, a.start_frame, a.end_frame, a.slices])
     return digest([a.source_id, a.spu_id, a.revision_id, a.original, a.kind, a.name, a.display_name,
                    a.first_shot, a.last_shot, a.start_frame, a.end_frame, a.profile, a.slices,
@@ -147,7 +147,7 @@ class Inputs:
                        (ClipSource.id == source.id) | (ClipSource.content_sha256 != source.content_sha256),
                        ClipRevision.source_id == ClipSource.id, ClipRevision.version == ClipSource.version,
                        ClipAsset.active.is_(True), ClipAsset.deleted_at.is_(None),
-                       ClipAsset.kind.in_(("shot", "demo", "part", "kol", "one_take"))))
+                       ClipAsset.kind.in_(("shot", "demo", "part", *clip_library.WHOLE_NAMES))))
         if asset_ids is not None:
             stmt = stmt.where(ClipAsset.id.in_(asset_ids))
         rows = db.execute(stmt.order_by(ClipAsset.id)).all()
@@ -182,9 +182,9 @@ class Inputs:
             if media.stamp(path) != file.stamp:
                 raise ValueError(UNAVAILABLE)
             if a.original:
-                whole = a.kind in ("kol", "one_take")
+                whole = a.kind in clip_library.WHOLE_NAMES
                 if file.job_id or not any(
-                        r.kind == (a.kind if whole else "kol")
+                        (r.kind == a.kind if whole else r.kind == "kol")
                         and (not whole or (x, y) == (a.start_frame, a.end_frame) == (r.start_frame, r.end_frame))
                         and (r.start_frame, r.end_frame) == (file.start_frame, file.end_frame)
                         and clip_originals.asset_path(donor.source, r) == path for r in donor.ranges):
@@ -196,7 +196,7 @@ class Inputs:
                     edition = media.shot_edition(job, donor.source, donor.revision, bounds)
                     if (edition != "silent" or job.result["start"] != file.start_frame
                             or job.result.get("stamp") != file.stamp
-                            or any(r.kind == "one_take" and r.start_frame < y and x < r.end_frame
+                            or any(r.kind != "kol" and r.start_frame < y and x < r.end_frame
                                    for r in donor.ranges)):
                         raise ValueError(UNAVAILABLE)
                 elif (not job or job.kind != "mediakit" or job.status != "ready" or job.source_id != a.source_id
@@ -229,7 +229,7 @@ class Inputs:
             asset = self.assets.get(item.asset_id)
             if not asset or (asset.original and not (plan.trial or item.whole)):
                 raise ValueError(STALE)
-            if item.whole or asset.kind in ("kol", "one_take"):
+            if item.whole or asset.kind in clip_library.WHOLE_NAMES:
                 if (not asset.original or asset.kind != item.whole or item.edits or item.segment is not None
                         or item.speed != 1 or not any(r.kind == item.whole and
                         (r.start_frame, r.end_frame) == (row.start_frame, row.end_frame) for r in self.main.ranges)):
@@ -294,8 +294,8 @@ def _options(inputs, targets, trial):
     portraits = {(a.source_id, a.start_frame, a.end_frame): a for a in inputs.assets.values() if a.family_key}
     library = [_portrait(a, inputs.sources[a.source_id]) for a in portraits.values()]
     for a in targets:
-        if a.kind == "one_take":
-            yield match.Matches([], "一镜到底保留完整音画，可在整段素材中替换")
+        if a.kind in clip_library.WHOLE_NAMES:
+            yield match.Matches([], f"{clip_library.WHOLE_NAMES[a.kind]}保留完整音画，可在整段素材中替换")
         elif a.kind == "fragment":
             yield match.Matches([], "短残片随原片保留")
         elif a.family_key:
@@ -320,7 +320,7 @@ def position(inputs, a, v, reason):
     if v:
         donor, b = inputs.donor(v), v.asset
         duration = donor.times[v.end] - donor.times[v.start]
-        whole = b.kind if b.kind in ("kol", "one_take") else None
+        whole = b.kind if b.kind in clip_library.WHOLE_NAMES else None
         row.replacement = Replacement(
             whole=whole,
             asset_id=b.id, source_id=b.source_id, version=donor.revision.version,

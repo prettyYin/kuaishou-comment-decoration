@@ -8,7 +8,7 @@ import { OriginalLibrary } from "./OriginalLibrary";
 import { CleanMonitor } from "./CleanMonitor";
 import { ShotThumbnail } from "./ShotThumbnail";
 import type { Preview } from "./usePreview";
-import { foldTitle, groupName, shotRange, typeTint, type GroupState } from "./RecommendationList";
+import { foldTitle, sectionNames, shotRange, typeTint, type GroupState } from "./RecommendationList";
 import { ShotScript, useShotScript } from "./ScriptPanel";
 import { useSoundtrack, type Soundtrack } from "./useSoundtrack";
 
@@ -150,7 +150,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
           const endMs = frameTime(source, end);
           const number = header && group ? shotRange(group) : String(shot).padStart(2, "0");
           const title = header && group ? foldTitle(group) : "镜头 " + shot;
-          const recommendation = header && group?.kind === "kol";
+          const tag = header && group && group.kind !== "action" ? sectionNames[group.kind] : null;
           const action = header ? (group?.expanded ? "收起" : "展开") : "定位";
           const select = () => header && group ? state.toggle(group.key) : preview.seek(start);
           const playing = preview.playing && preview.frame >= start && preview.frame < end;
@@ -171,7 +171,7 @@ function ShotList({ source, preview, onInspect, segments, recommendations: state
                   <button type="button" className="clip-shot-meta" onClick={select}
                     aria-expanded={header ? group?.expanded : undefined}>
                     <span className="tabular-nums">{timecode(startMs)} – {timecode(endMs)}</span>
-                    {recommendation && <span className="clip-badge clip-group-tag">{groupName}</span>}
+                    {tag && <span className="clip-badge clip-group-tag">{tag}</span>}
                     {oneTake && <span className="clip-badge clip-group-tag">一镜到底</span>}
                     {excluded && <span className="clip-badge badge-amber">剔除 {length} 帧</span>}
                     {header && <ChevronRight size={15} className="clip-group-chevron" />}

@@ -10,6 +10,7 @@ from app.models import ClipGroupLabel, ClipJob, ClipRevision, ClipSource
 from app.schemas.clip_lab import ClipOriginal
 from app.services.clip_engine import _INPUT_OPTIONS, _audio_filter, _encode, _load_index, _run, _streams, _tool
 from app.services.clip_lab_storage import media_path
+from app.services.clip_sections import recognized
 
 
 def indices(source, revision):
@@ -33,6 +34,16 @@ def classify(db, source, revision, job):
                           first_shot=at[b], last_shot=at[b])
              for (a, b), label in sorted(labels.items())
              if label.category == "one_take" and a in at and b in at and at[b] == at[a] + 1]
+    specials, excluded = [], set()
+    for hit in recognized(source, revision):
+        kind = hit["kind"]
+        a, b = hit["start_frame"], hit["end_frame"]
+        if kind == "exclude":
+            excluded.add((a, b))
+        elif kind != "action" and (a, b) not in labels and not any(
+                a < span.end_frame and span.start_frame < b for span in takes):
+            item = ClipOriginal.model_validate(hit)
+            (takes if kind == "one_take" else specials).append(item)
     groups = []
     if job and job.status == "ready":
         for g in job.result["groups"]:
@@ -40,19 +51,21 @@ def classify(db, source, revision, job):
             if a not in at or b not in at or a >= b:
                 continue
             label = labels.get((a, b))
+            if (a, b) in excluded and not label:
+                continue
             if (label and label.category == "one_take") or any(
-                a < t.end_frame and t.start_frame < b for t in takes
+                a < t.end_frame and t.start_frame < b for t in (*takes, *specials)
             ):
                 continue
             groups.append((g, label, ClipOriginal(kind="kol", start_frame=a, end_frame=b,
                                                   first_shot=at[a] + 1, last_shot=at[b])))
-    return takes, groups
+    return takes, groups, specials
 
 
 def ranges(db, source, revision):
     # A pending or failed re-analysis must not unprotect existing material.
-    takes, groups = classify(db, source, revision, latest_group_job(db, source.id, ready=True))
-    keep = takes + [item for _, label, item in groups if not label or label.category != "exclude"]
+    takes, groups, specials = classify(db, source, revision, latest_group_job(db, source.id, ready=True))
+    keep = takes + specials + [item for _, label, item in groups if not label or label.category != "exclude"]
     return sorted(keep, key=lambda item: item.start_frame)
 
 

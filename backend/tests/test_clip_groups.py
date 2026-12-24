@@ -52,6 +52,22 @@ def test_no_product_or_insufficient_voice_or_unconfirmed_transition():
     assert group["end_score"] is None
 
 
+def test_pitch_without_personal_language_uses_spatial_evidence_for_return():
+    times = [0, 3, 6, 9, 12, 15]
+    scenes = np.random.default_rng(123).normal(size=(5, 16, 16))
+    scenes[-1] = scenes[1]
+    def detect(verified):
+        return group_shots([t*30 for t in times], times, [(3, 15)], {3: .2}, {3: .2},
+                           [(3, 5, "遮瑕用这个")], scenes,
+                           verify_return=lambda pairs: verified and pairs == [(1, 3), (1, 4)])
+    assert not detect(False)
+    scenes[-1] = -scenes[1]
+    group, = detect(True)
+    assert (group["start_frame"], group["end_frame"]) == (90, 450)
+    scenes[2:] = scenes[1]
+    assert not detect(True)  # A static sales pitch never left the opening scene.
+
+
 def test_preserve_short_sting_but_avoid_clipping_sentence():
     times = [0, 10, 12.6, 22, 24.2, 36]
     scenes = np.zeros((5, 16, 16))

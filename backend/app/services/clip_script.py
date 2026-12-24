@@ -102,7 +102,7 @@ def audio(work: Path, progress) -> dict:
         with wave.open(str(mono)) as wav:
             samples = np.frombuffer(wav.readframes(wav.getnframes()), "<i2").astype(np.float32) / 32768
         speech = clip_voice._speech(samples, models)
-        lines = clip_voice._transcript(mono) if speech else []
+        lines = clip_voice._transcript(mono, original=preview) if speech else []
         data = dict(separated=separated, speech=speech, lines=lines)
         if separated:
             for key in TRACKS:

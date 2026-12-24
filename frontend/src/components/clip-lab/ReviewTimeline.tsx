@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ChevronUp, Plus, Scissors, ZoomIn, ZoomOut } from "lucide-react";
 import { GlassCard } from "@/components/GlassCard";
 import type { ClipDetail } from "@/lib/clipLab";
-import { foldTitle, groupName, shotRange, type GroupState } from "./RecommendationList";
+import { foldTitle, sectionNames, shotRange, type GroupState } from "./RecommendationList";
 import { frameAt, frameTime, timecode, type Segment } from "./reviewClock";
 import { ShotThumbnail } from "./ShotThumbnail";
 
@@ -131,7 +131,7 @@ export function ReviewTimeline({ source, segments, frame, cut, onSeek, onInspect
                 const size = frameTime(source, end) / source.duration_ms - offset;
                 const label = header && group ? foldTitle(group)
                   : "镜头 " + String(shot).padStart(2, "0") + (excluded ? " · 剔除" : "");
-                const short = group?.kind === "kol" ? groupName : size * totalWidth >= 38 ? label : "›";
+                const short = group && group.kind !== "action" ? sectionNames[group.kind] : size * totalWidth >= 38 ? label : "›";
                 return (
                   <button key={start} className={"clip-interval" + (excluded ? " short" : group ? " clip-recommendation" : "")}
                     style={{ ...group?.tint, left: offset * 100 + "%", width: size * 100 + "%" }}

@@ -433,13 +433,14 @@ def _related_groups(db: Session, user: User, source: ClipSource):
 def recommendations(source_id: int, db: DB, user: Reader) -> ClipGroupsOut:
     source, _, revision = _one(db, user, source_id, ready=True)[:3]
     job = originals.latest_group_job(db, source.id)
-    takes, groups = originals.classify(db, source, revision, job)
+    takes, groups, specials = originals.classify(db, source, revision, job)
     out = _recommendations(db, user, source, revision, job, groups)
     out.editable = settings.CLIP_LAB_DEV
+    out.sections = specials
     out.one_takes = [ClipShotRange(**t.model_dump()) for t in takes]
     # Visual demonstrations do not depend on speech, but cannot straddle a recommendation.
     barriers = {f for g in out.groups if g.category != "exclude" for f in (g.start_frame, g.end_frame)}
-    barriers.update(f for t in takes for f in (t.start_frame, t.end_frame))
+    barriers.update(f for t in (*takes, *specials) for f in (t.start_frame, t.end_frame))
     out.actions = [
         (ClipActionSequence if g.get("parts") else ClipShotRange).model_validate(g)
         for g in material_groups(source, revision, barriers)
@@ -534,15 +535,21 @@ def label_one_take(source_id: int, payload: ClipOneTakeIn, user: Editor, db: DB)
     if source.version != payload.version or a not in at or at.get(b) != at[a] + 1:
         raise HTTPException(409, "请按当前版本的单个完整镜头标注")
     label = db.scalar(select(ClipGroupLabel).filter_by(source_id=source_id, start_frame=a, end_frame=b))
-    if label and label.category != "one_take":
+    if label and label.category not in ("one_take", "not_take"):
         raise HTTPException(409, "已有推荐标注，请先核对分组")
-    if payload.enabled and not label:
+    if payload.enabled and label:
+        label.category = "one_take"
+    elif payload.enabled:
         if any(item.start_frame < b and item.end_frame > a for item in originals.ranges(db, source, revision)):
             raise HTTPException(409, "镜头位于推荐段内，请先核对分组")
         db.add(ClipGroupLabel(source_id=source_id, start_frame=a, end_frame=b, category="one_take",
                               revision_id=revision.id, created_by=user.id))
-    elif not payload.enabled and label:
-        db.delete(label)
+    elif label:
+        label.category = "not_take"
+    elif any(t.kind == "one_take" and t.start_frame == a and t.end_frame == b
+             for t in originals.ranges(db, source, revision)):
+        db.add(ClipGroupLabel(source_id=source_id, start_frame=a, end_frame=b, category="not_take",
+                              revision_id=revision.id, created_by=user.id))
     originals.enqueue(db, source, revision)
     db.commit()
     return recommendations(source_id, db, user)
@@ -843,7 +850,7 @@ def start_clean(source_id: int, payload: ClipCloudIn, db: DB, user: Exporter) ->
         raise HTTPException(409, "推荐分组尚未完成，请在分组完成后重试")
     keep = originals.ranges(db, source, revision)
     if payload.shot and any(s.first_shot <= payload.shot <= s.last_shot for s in keep):
-        raise HTTPException(409, "一镜到底和 KOL/KOC 推荐整段保留原字幕与原声，无需去字幕")
+        raise HTTPException(409, "保留整段原字幕与原声，无需去字幕")
     protected = [] if payload.shot else [[s.start_frame, s.end_frame] for s in keep]
     if sum(b-a for a, b in protected) >= source.stream_info["frame_count"]:
         raise HTTPException(409, "全部镜头都保留原片，无需去字幕")

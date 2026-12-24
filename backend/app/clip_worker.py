@@ -335,6 +335,8 @@ def _publish(job_id: int, attempt: int, result: dict) -> None:
             db.add(revision)
             db.flush()
             _auto_group(db, source, revision)
+            # Visual sections may be present on silent or short videos too.
+            clip_originals.enqueue(db, source, revision)
             if source.destination == "material":
                 from app.services.clip_library_jobs import schedule
                 schedule(db, source, revision)

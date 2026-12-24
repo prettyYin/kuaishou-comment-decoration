@@ -4,7 +4,7 @@ import type { Segment } from "./reviewClock";
 
 export type Fold = ShotRange & {
   key: string;
-  kind: "kol" | "action";
+  kind: "kol" | "interview" | "promo" | "action";
   tint: CSSProperties;
   expanded: boolean;
 };
@@ -42,7 +42,10 @@ export function displayRows(segments: Segment[], groups: Fold[], actions: Fold[]
     }
     const group = stack.at(-1);
     if (!group || group.expanded) {
-      rows.push({ ...s, shot, group, depth: stack.length, oneTake: oneTakes.get(s.start) === s.end });
+      // A short flash stays in the retained audiovisual section, even when unfolded.
+      const retained = stack.some(g => g.kind === "interview" || g.kind === "promo");
+      rows.push({ ...s, excluded: s.excluded && !retained, shot, group, depth: stack.length,
+        oneTake: oneTakes.get(s.start) === s.end });
     }
   });
   return { rows, folds, track: rows.filter((r) => !r.header || !r.group?.expanded) };

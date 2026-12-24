@@ -12,7 +12,7 @@ import numpy as np
 
 from app.services import clip_actions, clip_voice
 
-ENGINE = "local-speech-v2"
+ENGINE = "local-speech-v3"
 LOG = logging.getLogger(__name__)
 MIN_SECONDS = 8
 PRODUCT = re.compile(r"遮瑕|黑眼圈|遮暇|色号|防水|刷头|粉底|卡粉|底[装妆]|上[装妆]|膚色|肤色")
@@ -60,7 +60,7 @@ def _lines(transcript, start, end):
     return [x for l, r, x in transcript if start <= (l + r) / 2 < end and x.strip()]
 
 
-def _spoken_cores(changes, times, speech, primary, transcript, scenes):
+def _spoken_cores(changes, times, speech, primary, transcript, scenes, verify_return):
     cores = {}
     for slot, (i, j) in enumerate(zip(changes, changes[1:])):
         a, b = times[i], times[j]
@@ -76,9 +76,11 @@ def _spoken_cores(changes, times, speech, primary, transcript, scenes):
         similarities = [_similar(scenes[i], shot) for shot in scenes[i + 1:j]]
         departure = next((n for n, value in enumerate(similarities) if value < 0.5), None)
         returned = departure is not None and max(similarities[departure + 1:], default=0) >= 0.68
-        # Plain promotional hooks can contain the same product and sales words
-        # as endorsements. Require personal language, or an intervening speaker
-        # with product pitch and a return to the opening setting.
+        # A similar brightness grid can be two different models. Verify a
+        # non-adjacent return to the opening view, including pose changes.
+        if i and pitch and not personal and verify_return and PRODUCT.search(text):
+            after = i + departure + 2 if departure is not None else j
+            returned = after < j and verify_return([(i, k) for k in range(after, j)])
         if not PRODUCT.search(text) or not (personal or (i and pitch and returned)):
             continue
         internal = [primary[t] for t in times[i + 1:j] if t in primary]
@@ -130,11 +132,12 @@ def _extensions(changes, cores, times, transcript, scenes, music, verify_views):
     return owners
 
 
-def group_shots(bounds, times, speech, primary, secondary, transcript, scenes, music=None, *, verify_views=None):
+def group_shots(bounds, times, speech, primary, secondary, transcript, scenes, music=None, *,
+                verify_views=None, verify_return=None):
     """Recompute all half-open intervals, speech metrics and reuse signatures after expansion."""
     groups = []
     changes = _breaks(times, primary, secondary, transcript)
-    cores = _spoken_cores(changes, times, speech, primary, transcript, scenes)
+    cores = _spoken_cores(changes, times, speech, primary, transcript, scenes, verify_return)
     owners = _extensions(changes, cores, times, transcript, scenes, music, verify_views)
     for slot, cues in cores.items():
         i, j = changes[slot:slot + 2]
@@ -189,6 +192,7 @@ def analyze(preview: Path, cuts: list[int], frame_times: list[float], progress) 
     times = [frame_times[n] / 1000 for n in bounds]
     features = clip_voice.extract(preview, bounds, times, progress)
     verify = partial(clip_actions.recurring_views, preview.parent, bounds)
-    groups = group_shots(bounds, times, *features, verify_views=verify) if features else []
+    groups = group_shots(bounds, times, *features, verify_views=verify,
+                         verify_return=partial(verify, any_pair=True)) if features else []
     _confirmed_lines(preview.parent, bounds, groups)
     return {"engine": ENGINE, "groups": groups, "speech": features is not None}

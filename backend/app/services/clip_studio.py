@@ -161,7 +161,7 @@ class Studio:
                 continue
             lock = next((item for item in locks if item["frames"][0] == entry.start
                          and len(item["rows"]) == 1 and (a := inputs.assets.get(item["rows"][0]["asset"]))
-                         and a.kind in ("kol", "one_take")), None)
+                         and a.kind in remix.clip_library.WHOLE_NAMES), None)
             if lock:
                 saved = lock["rows"][0]
                 root = self.nodes[lock["key"]]
@@ -248,8 +248,10 @@ class Studio:
             return
         if lock:
             options = match.Matches([], "已固定原画面")
-        elif target.kind in ("one_take", "fragment"):
-            options = match.Matches([], "一镜到底保留完整音画" if target.kind == "one_take" else "保留短残片")
+        elif target.kind in remix.clip_library.WHOLE_NAMES:
+            options = match.Matches([], remix.clip_library.WHOLE_NAMES[target.kind] + "保留完整音画")
+        elif target.kind == "fragment":
+            options = match.Matches([], "保留短残片")
         elif target.family_key:
             views = [match.View(a) for a in self.portraits
                      if target.origin_key and a.subtype == target.subtype and a.family_key != target.family_key
@@ -385,7 +387,7 @@ class Studio:
             if row and row.replacement.whole and row.end_frame == e.end:
                 return dict(key=code(e), start_ms=row.start_ms, end_ms=row.end_ms, name=e.data["name"],
                             first=e.first, last=e.last, children=[], speech=row.replacement.speech)
-            children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind != "kol"
+            children = (donor_children(self.inputs, row) if row and row.end_frame == e.end and e.kind not in remix.clip_library.WHOLE_NAMES
                         else [node(c) for c in e.children])
             original = saved.get((e.start, e.end))
             return dict(key=code(e), start_ms=self.main.times[e.start], end_ms=self.main.times[e.end],

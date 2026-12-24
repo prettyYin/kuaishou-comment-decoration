@@ -5,6 +5,7 @@ clock (including leading audio delay). No full-frame OCR or speaker identity loo
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -15,8 +16,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from app.config import BACKEND_DIR
-from app.services.clip_engine import _NO_WINDOW, _run, _tool
+from app.services.clip_engine import ClipEngineError, _NO_WINDOW, _run, _tool
 
+LOG = logging.getLogger(__name__)
 RATE = 16000
 WINDOW = 4
 DEFAULT_MODELS = BACKEND_DIR / "data" / "clip-lab" / "models"
@@ -93,7 +95,7 @@ def _score(samples, model: Path, points: list[float]) -> dict[float, float]:
     return scores
 
 
-def _transcript(audio: Path) -> list[tuple[float, float, str]]:
+def _transcript(audio: Path, *, original: Path | None = None, retry=True) -> list[tuple[float, float, str]]:
     root = Path(os.environ.get("CLIP_WHISPER_ROOT", "E:/Environment/whisper"))
     binary = root / "bin" / ("whisper-cli.exe" if os.name == "nt" else "whisper-cli")
     model = root / "models" / "ggml-base.bin"
@@ -114,11 +116,36 @@ def _transcript(audio: Path) -> list[tuple[float, float, str]]:
         return int(h) * 3600 + int(m) * 60 + float(s)
 
     result = []
-    for block in re.split(r"\n\s*\n", prefix.with_suffix(".srt").read_text(encoding="utf-8-sig").strip()):
+    # Whisper can truncate a multi-byte token at the end of one cue. Keep
+    # independent cues on their source clock even if that interval needs a retry.
+    srt = prefix.with_suffix(".srt").read_text(encoding="utf-8-sig", errors="replace")
+    for block in re.split(r"\n\s*\n", srt.strip()):
         lines = block.splitlines()
         if len(lines) >= 3 and " --> " in lines[1]:
-            start, end = lines[1].split(" --> ")
-            result.append((seconds(start), seconds(end), "".join(lines[2:]).strip()))
+            start, end = map(seconds, lines[1].split(" --> "))
+            text = "".join(lines[2:]).strip()
+            repetitive = re.search(r"(.{1,8})\1{4,}", text)
+            if "\ufffd" in text or repetitive:
+                if retry and end > start:
+                    try:
+                        with TemporaryDirectory(dir=audio.parent) as temp:
+                            excerpt = Path(temp) / "retry.wav"
+                            _run([_tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(original or audio),
+                                  "-ss", str(start), "-t", str(end-start), "-map", "0:a:0", "-ar", str(RATE),
+                                  "-ac", "1", "-c:a", "pcm_s16le", str(excerpt)])
+                            recovered = [(start + a, min(end, start + b), line)
+                                         for a, b, line in _transcript(excerpt, retry=False)
+                                         if 0 <= a < end - start and b > a]
+                        if recovered:
+                            result.extend(recovered)
+                            continue
+                    except (ClipEngineError, OSError, ValueError):
+                        LOG.warning("异常口播区间重试失败，保留其他有效句子", exc_info=True)
+                if repetitive:
+                    continue
+                text = text.replace("\ufffd", "").strip()
+            if text:
+                result.append((start, end, text))
     return result
 
 

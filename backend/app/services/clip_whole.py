@@ -44,7 +44,9 @@ def compatible(main, entry, candidate, files):
     dst = main.source.stream_info
     if abs((src["width"]/src["height"])/(dst["width"]/dst["height"])-1) > .04:
         return False
-    if candidate.kind == "kol" or not entry.start:
+    if candidate.kind != entry.kind:
+        return False
+    if candidate.kind != "one_take" or not entry.start:
         if not src["has_audio"] or not audible(media_path(files[0]["key"]), files[0]["stamp"]):
             return False
     say = movie.speech(a, b)
@@ -55,7 +57,7 @@ def compatible(main, entry, candidate, files):
             return False
         if entry.end < len(main.times)-1 and re.search("最后总结|本期到这里|下期再见", say):
             return False
-    elif entry.start:
+    elif candidate.kind == "one_take" and entry.start:
         lead = main.speech_between([max(0, main.times[entry.start]-2300), main.times[entry.start]])
         if any(scene in lead and scene not in say for scene in ("婚礼现场", "在车站", "在室内")):
             return False
@@ -108,7 +110,7 @@ def collect(inputs, targets):
                        and (a.start_frame, a.end_frame) == span), None)
         retained[entry.start] = segment(main, entry.kind, span, parent)
     for a in all_assets:
-        if not a.original or a.kind not in ("kol", "one_take") or a.source_id == main.source.id:
+        if not a.original or a.kind not in remix.clip_library.WHOLE_NAMES or a.source_id == main.source.id:
             continue
         try:
             view = match.View(a)
@@ -156,7 +158,7 @@ def make_pick(studio, entry, candidate, pinned=False):
 
 def integrate(studio):
     """Use a single decision for a whole insert or enter its local subplan."""
-    entries = [e for e in studio.nodes.values() if e.kind in ("kol", "one_take")]
+    entries = [e for e in studio.nodes.values() if e.kind in remix.clip_library.WHOLE_NAMES]
     if not entries:
         return
     retained, candidates = collect(studio.inputs, entries)

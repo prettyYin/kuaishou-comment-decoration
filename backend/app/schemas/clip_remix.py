@@ -11,7 +11,7 @@ class RemixRequest(BaseModel):
 
 
 class Replacement(BaseModel):
-    whole: Literal["kol", "one_take"] | None = None
+    whole: Literal["kol", "one_take", "interview", "promo"] | None = None
     asset_id: int
     source_id: int
     version: int

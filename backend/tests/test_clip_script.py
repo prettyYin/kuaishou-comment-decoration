@@ -9,6 +9,34 @@ def cue(start, text, y=.71):
     return dict(start_ms=start, end_ms=start + 500, box=[.15, y, .85, y + .05], text=text, confidence=.99)
 
 
+def test_truncated_multibyte_cue_retries_only_that_interval_on_original_clock(tmp_path, monkeypatch):
+    voice = script.clip_voice
+    monkeypatch.setenv("CLIP_WHISPER_ROOT", str(tmp_path))
+    for file in ("bin/whisper-cli", "bin/whisper-cli.exe", "models/ggml-base.bin"):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).touch()
+    bad = ("1\r\n00:00:00,000 --> 00:00:02,000\r\n开头\r\n\r\n"
+           "2\r\n00:00:02,000 --> 00:00:32,000\r\n" + "态" * 90).encode("utf-8-sig")[:-1]
+    bad += "\r\n\r\n3\r\n00:00:32,000 --> 00:00:35,000\r\n下一句\r\n".encode()
+    replacement = "1\n00:00:15,400 --> 00:00:30,020\n我们化妆\n".encode()
+    def run(cmd, **kwargs):
+        dest = voice.Path(cmd[-1]).with_suffix(".srt")
+        dest.write_bytes(bad if dest.name == "speech.srt" else replacement)
+    calls = []
+    monkeypatch.setattr(voice.subprocess, "run", run)
+    monkeypatch.setattr(voice, "_tool", lambda *_: "ffmpeg")
+    monkeypatch.setattr(voice, "_run", calls.append)
+    result = voice._transcript(tmp_path/"speech.wav", original=tmp_path/"preview.mp4")
+    assert result == [(0, 2, "开头"), (17.4, 32, "我们化妆"), (32, 35, "下一句")]
+    assert len(calls) == 1 and str(tmp_path/"preview.mp4") in calls[0]
+    assert calls[0][calls[0].index("-ss")+1] == "2.0"
+    replacement = bad
+    # A second corrupt output must not start an unbounded retry loop.
+    result = voice._transcript(tmp_path/"speech.wav")
+    assert len(calls) == 2 and result[-1] == (32, 35, "下一句")
+    assert not any("态态" in text or "\ufffd" in text for _, _, text in result)
+
+
 def test_timed_speech_matched_subtitles_and_silent_copy():
     data = dict(speech=[[0, 2]], lines=[
         [0, 1.2, "不遮黑眼圈很险老"], [1.2, 2, "只有人声"], [2, 3, "只有音乐"], [3, 4, "想" * 30]])

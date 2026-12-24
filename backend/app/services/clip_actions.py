@@ -188,7 +188,7 @@ def _continuous(left, right, *, strict=False) -> bool:
     return False
 
 
-def recurring_views(work: Path, bounds: list[int], pairs: list[tuple[int, int]]) -> bool:
+def recurring_views(work: Path, bounds: list[int], pairs: list[tuple[int, int]], *, any_pair=False) -> bool:
     """Verify zero-based shot pairs independently of any product action vocabulary."""
     wanted = {i for pair in pairs for i in pair}
     try:
@@ -196,7 +196,7 @@ def recurring_views(work: Path, bounds: list[int], pairs: list[tuple[int, int]])
     except (OSError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError, cv2.error):
         LOG.warning("推荐段边界缩略图不可用，保留口播区间", exc_info=True)
         return False
-    return all(_continuous(features.get(i, []), features.get(j, [])) for i, j in pairs)
+    return (any if any_pair else all)(_continuous(features.get(i, []), features.get(j, [])) for i, j in pairs)
 
 
 @dataclass
@@ -457,7 +457,7 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         raw = bank.read_bytes()
         bounds = [0, *revision.cuts, source.stream_info["frame_count"]]
         digest = getattr(source, "content_sha256", None)
-        identity = dict(engine=ENGINE, grouping=5, naming=4, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
+        identity = dict(engine=ENGINE, grouping=6, naming=4, origins=1, brand_id=source.brand_id, spu_id=source.spu_id,
                         source_sha256=digest,
                         source_id=source.id, version=revision.version, bounds=bounds,
                         barriers=sorted(barriers), atlas=manifest.stat().st_mtime_ns,
@@ -478,6 +478,9 @@ def material_units(source: ClipSource, revision: ClipRevision, barriers: set[int
         units = classify(work, bounds, [Example.model_validate(e) for e in data["examples"]], barriers,
                          [DemoSequence.model_validate(seq) for seq in data.get("sequences", [])],
                          portraits, [cut for cut in cuts if cut.content_sha256 == digest])
+        if data.get("sections"):
+            from app.services import clip_sections
+            units = clip_sections.apply(units, clip_sections.recognized(source, revision), bounds, barriers)
         _link_portrait_origins(units, portraits, digest)
         publish(index, dict(identity=identity, units=units))
         return units

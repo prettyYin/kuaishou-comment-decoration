@@ -15,9 +15,10 @@ def portraits(db, source, revision) -> list[ClipPortraitUnit]:
     """Use the effective library cuts, including private corrections and folded shots."""
     protected = clip_originals.ranges(db, source, revision)
     barriers = {f for span in protected for f in (span.start_frame, span.end_frame)}
-    takes = {span.start_frame for span in protected if span.kind == "one_take"}
+    whole_only = [span for span in protected if span.kind != "kol"]
     units = [u for u in material_units(source, revision, barriers)
-             if u["category"][0] == PORTRAIT_CATEGORY and u["start_frame"] not in takes]
+             if u["category"][0] == PORTRAIT_CATEGORY and not any(
+                 span.start_frame < u["end_frame"] and u["start_frame"] < span.end_frame for span in whole_only)]
     if not units:
         return []
     times = read_times(source.work_key) + [source.stream_info["duration_ms"]]

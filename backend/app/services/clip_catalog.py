@@ -11,6 +11,7 @@ from app.services.clip_action_names import add_library_names
 from app.services.clip_actions import Word
 from app.services.clip_engine import RESIDUAL_FRAMES
 from app.services.clip_lab_storage import media_path
+from app.services.clip_sections import WHOLE_NAMES
 
 
 class Interval(BaseModel):
@@ -57,7 +58,7 @@ class CatalogLabel(BaseModel):
         first, last = self.first_shot, self.last_shot
         if not first <= last < len(bounds) or (first == last) != (self.kind == "shot"):
             raise ValueError("素材类别与镜头区间不符")
-        if {self.category, *self.groups} & {actions.PORTRAIT_CATEGORY, "未分类", "一镜到底", "KOL/KOC推荐"}:
+        if {self.category, *self.groups} & {actions.PORTRAIT_CATEGORY, "未分类", *WHOLE_NAMES.values()}:
             raise ValueError("专用原料类别不能通过普通动作标注生成")
         cuts = bounds[first-1:last+1]
         stop = self.end_frame if self.end_frame is not None else cuts[-1]

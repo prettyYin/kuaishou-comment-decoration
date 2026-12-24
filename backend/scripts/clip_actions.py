@@ -39,6 +39,7 @@ def build(path: Path, db) -> Path:
     )
     from app.services.clip_engine import RESIDUAL_FRAMES
     from app.services.clip_catalog import CatalogLabel
+    from app.services.clip_sections import Section
     from app.services.clip_lab_storage import media_path
 
     class Label(Action):
@@ -86,14 +87,16 @@ def build(path: Path, db) -> Path:
         sequences: list[SequenceLabel] = Field(default_factory=list)
         portraits: list[PortraitLabel] = Field(default_factory=list)
         portrait_cuts: list[Boundary] = Field(default_factory=list)
+        sections: list[Section] = Field(default_factory=list)
         catalog: list[CatalogLabel] = Field(default_factory=list)
 
     training = Training.model_validate_json(path.read_bytes())
-    if not training.examples and not training.display_runs and not training.portraits and not training.catalog:
+    if not training.examples and not training.display_runs and not training.portraits and not training.catalog and not training.sections:
         raise ValueError("样本表为空，未替换本机动作词库")
     examples, memberships, sequences = {}, {}, []
     action_keywords = []
     catalog = {}
+    sections = []
     variants = {p.family_key: [] for p in training.portraits}
     if len(variants) != len(training.portraits):
         raise ValueError(f"同一画面的不同剪法请放在同一条{PORTRAIT_CATEGORY}标注下")
@@ -101,7 +104,7 @@ def build(path: Path, db) -> Path:
     confirmed = {}
     owners, corrections = {}, []
     annotations = [*training.examples, *training.display_runs, *training.sequences, *training.portrait_cuts,
-                   *training.catalog, *(r for p in training.portraits for r in p.references)]
+                   *training.catalog, *training.sections, *(r for p in training.portraits for r in p.references)]
     for sid, version in sorted({(x.source_id, x.version) for x in annotations}):
         source, revision = db.execute(select(ClipSource, ClipRevision).join(
             ClipRevision, ClipRevision.source_id == ClipSource.id
@@ -123,6 +126,14 @@ def build(path: Path, db) -> Path:
                 raise ValueError("同一画面存在冲突的动作标注")
             return key
 
+        for item in training.sections:
+            if (item.source_id, item.version) == (sid, version):
+                row = item.compile(source.content_sha256, bounds, fingerprint)
+                for other in sections:
+                    if (other["digest"] == row["digest"] and (row["kind"] == "action") == (other["kind"] == "action")
+                            and other["bounds"][0] < row["bounds"][-1] and row["bounds"][0] < other["bounds"][-1]):
+                        raise ValueError("同一层级的段落标注有重叠")
+                sections.append(row)
         for item in training.catalog:
             if (item.source_id, item.version) == (sid, version):
                 row = item.compile(source.content_sha256, bounds, fingerprint)
@@ -227,7 +238,7 @@ def build(path: Path, db) -> Path:
     dest = examples_path(training.brand_id, training.spu_id)
     dest.parent.mkdir(parents=True, exist_ok=True)
     publish(dest, dict(brand_id=training.brand_id, spu_id=training.spu_id, examples=list(examples.values()),
-                       action_keywords=action_keywords, catalog=list(catalog.values()),
+                       action_keywords=action_keywords, catalog=list(catalog.values()), sections=sections,
                        sequences=[s.model_dump() for s in sequences],
                        portraits=[p.model_dump() for p in portraits],
                        portrait_cuts=[c.model_dump() for c in corrections]))

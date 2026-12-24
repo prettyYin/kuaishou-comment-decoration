@@ -10,7 +10,7 @@ interface Range {
 }
 
 export interface Replacement extends Range {
-  whole?: "kol" | "one_take" | null;
+  whole?: "kol" | "one_take" | "interview" | "promo" | null;
   edits?: Record<string, Replacement>;
   asset_id: number;
   source_id: number;

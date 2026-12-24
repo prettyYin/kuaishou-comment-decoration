@@ -107,7 +107,7 @@ export interface ShotRange {
   last_shot: number;
 }
 export interface OriginalRange extends ShotRange {
-  kind: "one_take" | "kol";
+  kind: "one_take" | "kol" | "interview" | "promo";
 }
 export interface OriginalItem extends OriginalRange {
   source_id: number;
@@ -140,6 +140,7 @@ export interface Recommendations {
   stale: boolean;
   editable: boolean;
   one_takes: ShotRange[];
+  sections: (ShotRange & { kind: "interview" | "promo" })[];
   groups: Recommendation[];
   actions: (ShotRange & { parts?: ShotRange[] })[];
 }

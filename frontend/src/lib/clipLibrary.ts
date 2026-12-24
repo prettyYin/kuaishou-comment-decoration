@@ -6,7 +6,7 @@ export interface Asset {
   id: number;
   source_id: number;
   original_name: string;
-  kind: "kol" | "one_take" | "demo" | "part" | "shot" | "fragment";
+  kind: "kol" | "one_take" | "interview" | "promo" | "demo" | "part" | "shot" | "fragment";
   original: boolean;
   display_name: string;
   category: string;

@@ -21,10 +21,11 @@ from app.services.clip_catalog import apply_catalog, clean_color_demo
 from app.services.clip_engine import RESIDUAL_FRAMES
 from app.services.clip_lab_storage import media_path
 from app.services.clip_library_media import Piece
+from app.services.clip_sections import WHOLE_NAMES
 
 UNKNOWN = "未分类"
-KOL = "KOL/KOC推荐"
-TAKE = "一镜到底"
+KOL = WHOLE_NAMES["kol"]
+TAKE = WHOLE_NAMES["one_take"]
 
 
 def normalized(value):
@@ -121,7 +122,7 @@ class Entry:
             for part in spans:
                 for word in part["name"].split("_"):
                     yield word, part["start"], part["end"]
-        elif self.data["name"] not in (UNKNOWN, KOL, TAKE):
+        elif self.data["name"] not in (UNKNOWN, *WHOLE_NAMES.values()):
             for word in self.data["name"].split("_"):
                 yield word, self.start, self.end
 
@@ -147,7 +148,8 @@ def _apply_editions(items, editions):
               and (item.data.get("profile") or {}).get("speech")]
     by_start = {p.start: p for p in editions if not any(a < p.end and p.start < b for a, b in speech)}
     for entry in items:
-        if entry.kind not in ("shot", "part", "demo") or (entry.data.get("profile") or {}).get("speech"):
+        if (entry.kind not in ("shot", "part", "demo") or entry.data.get("retain_section")
+                or (entry.data.get("profile") or {}).get("speech")):
             continue
         wanted = "keep_audio" if entry.data["name"] == UNKNOWN else "silent"
         selected = []
@@ -209,6 +211,8 @@ def entries(source, revision, protected, labels, pieces, originals, errors, *, t
         kind = "fragment" if end - start <= RESIDUAL_FRAMES else "shot"
         if terms := keywords.get((start, end, data["name"])):
             data = dict(data, search_terms=[*data.get("search_terms", []), *terms])
+        if span and span.kind in ("interview", "promo"):
+            data = dict(data, retain_section=True)
         item = Entry(kind, n, n, start, end, data, bool(span), slices)
         shots[n] = item
         result.append(item)
@@ -236,6 +240,8 @@ def entries(source, revision, protected, labels, pieces, originals, errors, *, t
         if keywords:
             terms = [t for child in children for t in child.data.get("search_terms", [])]
             unit = dict(unit, search_terms=list(dict.fromkeys([*unit.get("search_terms", []), *terms])))
+        if children[0].data.get("retain_section"):
+            unit = dict(unit, retain_section=True)
         entry = Entry(kind, first, last, unit["start_frame"], unit["end_frame"],
                       unit, children[0].original, slices, children)
         result.append(entry)
@@ -254,9 +260,9 @@ def entries(source, revision, protected, labels, pieces, originals, errors, *, t
         a, b = item.start_frame, item.end_frame
         if a not in originals and not timeline:
             continue
-        name = TAKE if item.kind == "one_take" else KOL
+        name = WHOLE_NAMES[item.kind]
         children = []
-        if item.kind == "kol":
+        if item.kind != "one_take":
             n = item.first_shot
             while n <= item.last_shot:
                 child = folded.get(n) or shots[n]
@@ -273,7 +279,7 @@ def entries(source, revision, protected, labels, pieces, originals, errors, *, t
 
 def _identity(source, revision, item):
     # Whole originals survive re-numbering. Only their membership depends on the editor revision.
-    scope = "whole" if item.kind in ("kol", "one_take") else revision.id
+    scope = "whole" if item.kind in WHOLE_NAMES else revision.id
     if source.destination == "material":
         # Preserve usage counts, removals and filenames on unchanged intervals after proofreading.
         scope = "material"
@@ -373,7 +379,7 @@ def publish(db, source, revision, times, items):
         if (source.destination == "material" or asset.revision_id == revision.id) and asset.id not in live:
             asset.active = False
         elif (revision.version == source.version and asset.original and asset.id not in live
-              and asset.kind in ("kol", "one_take")):
+              and asset.kind in WHOLE_NAMES):
             asset.active = False
     db.flush()
     # Compare complete intervals, never the relative publication order of two workers.
@@ -393,6 +399,6 @@ def publish(db, source, revision, times, items):
             if pos >= asset.end_frame or (asset.original and version != source.version):
                 asset.active = False
         for asset in current:
-            if asset.active and asset.kind in ("shot", "kol", "one_take"):
+            if asset.active and asset.kind in ("shot", *WHOLE_NAMES):
                 coverage[asset.start_frame] = max(asset.end_frame, coverage.get(asset.start_frame, 0))
     return len(live)

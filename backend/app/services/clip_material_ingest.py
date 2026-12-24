@@ -81,7 +81,7 @@ def _make(source, info, times, a, b, sound, speech, folder, processors):
 
 
 def prepare(claim, source, revision, info, times, bounds, units, progress, errors, *, reuse_only=False):
-    shots = [unit for unit in units if unit.kind in ("shot", "fragment")]
+    shots = [unit for unit in units if unit.kind in ("shot", "fragment") and not unit.data.get("retain_section")]
     previous = _previous(source)
     if reuse_only and not any(job.revision_id != revision.id for job, _ in previous.values()):
         return []
@@ -99,6 +99,8 @@ def prepare(claim, source, revision, info, times, bounds, units, progress, error
             edition = "keep_audio" if speech or unit.data["name"] == clip_library.UNKNOWN else "silent"
             sound = edition == "keep_audio" and info["has_audio"]
             cached = previous.get((a, b, edition, speech))
+            # A newly classified silent shot can reuse its verified, subtitle-free video.
+            muted = previous.get((a, b, "keep_audio", False)) if edition == "silent" and not cached else None
             if reuse_only and not cached:
                 continue
             if cached and cached[0].revision_id == revision.id:
@@ -121,6 +123,10 @@ def prepare(claim, source, revision, info, times, bounds, units, progress, error
                             os.link(cached[1], output)
                         except OSError:
                             copyfile(cached[1], output)
+                    elif muted:
+                        output, method = Path(staging) / "shot.mp4", "reuse-silent"
+                        engine._run([engine._tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(muted[1]),
+                                     "-map", "0:v:0", "-c:v", "copy", "-an", str(output)])
                     else:
                         output, method = _make(source, info, times, a, b, sound, speech, Path(staging), processors)
                     media.verify(output, times[a:b+1], sound)
