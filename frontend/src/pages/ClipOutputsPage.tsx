@@ -58,7 +58,9 @@ export function ClipOutputsPage() {
     setLoading(true);
     async function load() {
       try {
-        const result = await studio.outputs({ mine, batch: batch || undefined, brand_id: brand || undefined, spu_id: product || undefined });
+        // The submission link identifies a progress summary. Only the explicit
+        // group filter should narrow the user's list to a single batch.
+        const result = await studio.outputs({ mine, brand_id: brand || undefined, spu_id: product || undefined });
         if (!active) return;
         setItems(result.items);
         setAdmin(result.admin);
@@ -96,6 +98,11 @@ export function ClipOutputsPage() {
       && (!filter.long || o.seconds <= Number(filter.long))
       && (!filter.status || o.status === filter.status);
   });
+  const currentBatch = batch ? items.filter(o => o.batch === batch) : [];
+  const pending = currentBatch.filter(o => !finished(o)).length;
+  const completed = currentBatch.filter(o => o.status === "ready").length;
+  const failed = currentBatch.filter(o => o.status === "failed").length;
+  const cancelled = currentBatch.length - pending - completed - failed;
   const chosen = visible.filter(o => selected.includes(o.id));
   const grouped = new Map<string,Output[]>();
   visible.forEach(o => {
@@ -178,8 +185,17 @@ export function ClipOutputsPage() {
             value={filter[key] || ""} onChange={e => change(key,e.target.value)} />)}
       </div>
     </details>
-    {batch && <p className="badge-crimson rounded-xl p-3 text-sm">当前批次 {batch.slice(0,8)} · 已成功 {items.filter(o => o.status === "ready").length} 条 · 剩余 {items.filter(o => !finished(o)).length} 条
-      <button className="ml-5 underline" onClick={() => setParams({})}>查看全部批次</button></p>}
+    {currentBatch.length > 0 && (!filter.batch || filter.batch === batch) &&
+      <div className="badge-crimson rounded-xl p-3 text-sm flex flex-wrap items-center gap-x-5 gap-y-2">
+        <span role="status">本次生成 {currentBatch.length} 条 · 已成功 {completed} 条
+          {pending > 0 && ` · 剩余 ${pending} 条`}
+          {failed > 0 && ` · 失败 ${failed} 条`}
+          {cancelled > 0 && ` · 已取消 ${cancelled} 条`}
+        </span>
+        <button className="underline" onClick={() => { setSelected([]); change("batch", filter.batch ? "" : batch); }}>
+          {filter.batch ? "查看全部批次" : "只看本批"}
+        </button>
+      </div>}
     <div className="flex items-center gap-3 flex-wrap text-sm">
       <label><input type="checkbox" checked={!!visible.length && chosen.length === visible.length} onChange={e => selectAll(visible,e.target.checked)} /> 全选</label>
       <span className="theme-text-muted mr-auto">共 {visible.length} 条 · 已选 {chosen.length} 条</span>
