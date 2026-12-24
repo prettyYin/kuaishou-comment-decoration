@@ -227,6 +227,9 @@ export function ClipOutputsPage() {
       {opened.includes(key) && list(rows)}
     </section>)}
     {preview && <Modal open title={preview.filename || "预览成片"} onClose={() => setPreview(undefined)}>
+      <div className="mb-3 flex justify-end">
+        <Link to={"/clip-lab/precheck?output=" + preview.id} className="theme-btn-primary text-sm rounded-xl px-4 py-2">送去预审</Link>
+      </div>
       <Media id={preview.id} video />
     </Modal>}
   </div>;

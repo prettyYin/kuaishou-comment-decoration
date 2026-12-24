@@ -38,6 +38,8 @@ export interface Snapshot extends Pins {
 }
 export interface Output {
   id: number;
+  brand_id: number;
+  spu_id: number;
   source: number;
   parent: number | null;
   parent_available: boolean;
